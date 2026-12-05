@@ -16,7 +16,8 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
     DROP_MAX_INDEX,
     HOKKAIDO_VANISH_SCORE,
     createPrefectureBody,
-    drawPrefectureShape,
+    drawPrefectureBody,
+    drawHeldPrefecture,
     drawPrefectureThumbnail
   } = window.PrefectureData;
 
@@ -238,9 +239,9 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
   }
 
   function clampDropX(x, prefIndex) {
-    const pad = PREFECTURES[prefIndex].halfWidthPx + 4;
-    const minX = BOX_LEFT + pad;
-    const maxX = BOX_RIGHT - pad;
+    const rb = PREFECTURES[prefIndex].relBoundsPx;
+    const minX = BOX_LEFT - rb.minX + 1.5;
+    const maxX = BOX_RIGHT - rb.maxX - 1.5;
     if (minX >= maxX) return (BOX_LEFT + BOX_RIGHT) / 2;
     return Math.max(minX, Math.min(maxX, x));
   }
@@ -258,12 +259,12 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
     const seOn = Audio.isSeEnabled();
     const bgmOn = Audio.isBgmEnabled();
     [el.titleBtnSe, el.btnSe].forEach((b) => {
-      b.textContent = seOn ? '🔊' : '🔇';
       b.classList.toggle('muted', !seOn);
+      b.setAttribute('aria-pressed', seOn ? 'true' : 'false');
     });
     [el.titleBtnBgm, el.btnBgm].forEach((b) => {
-      b.textContent = bgmOn ? '🎵' : '🎵';
       b.classList.toggle('muted', !bgmOn);
+      b.setAttribute('aria-pressed', bgmOn ? 'true' : 'false');
     });
   }
 
@@ -296,22 +297,20 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
     ctx.ellipse(w / 2, h / 2 + 8, 146, 52, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // 代表都道府県をかわいく並べる（香川・滋賀・愛知・青森・北海道）
+    // 代表都道府県を本物の地図シルエットで並べる（香川・滋賀・北海道・愛知・青森）
     const showcase = [
-      { idx: 0, x: 42, y: 78, size: 46, rot: -0.15 },
-      { idx: 3, x: 96, y: 66, size: 60, rot: -0.06 },
-      { idx: 10, x: 162, y: 60, size: 96, rot: 0.04, mood: 'happy' },
-      { idx: 5, x: 230, y: 66, size: 62, rot: 0.10 },
-      { idx: 7, x: 282, y: 76, size: 54, rot: 0.14 }
+      { idx: 0, x: 42, y: 78, size: 46, rot: -0.10 },
+      { idx: 3, x: 96, y: 66, size: 60, rot: -0.04 },
+      { idx: 10, x: 162, y: 60, size: 96, rot: 0.02 },
+      { idx: 5, x: 230, y: 66, size: 62, rot: 0.06 },
+      { idx: 7, x: 282, y: 76, size: 54, rot: 0.10 }
     ];
     showcase.forEach((item) => {
       ctx.save();
       ctx.translate(item.x, item.y);
       ctx.rotate(item.rot);
       drawPrefectureThumbnail(ctx, item.idx, 0, 0, item.size, {
-        showFace: true,
-        showLabel: item.idx === 10 || item.idx === 3,
-        mood: item.mood || 'normal'
+        showLabel: item.idx === 10 || item.idx === 3
       });
       ctx.restore();
     });
@@ -330,7 +329,6 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
     drawPrefectureThumbnail(ctx, nextPrefIndex, w / 2, h / 2, 34, {
-      showFace: true,
       showLabel: false
     });
   }
@@ -390,32 +388,36 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
     }
 
     engine = Matter.Engine.create({
-      positionIterations: 8,
-      velocityIterations: 6
+      positionIterations: 12,
+      velocityIterations: 10,
+      constraintIterations: 4
     });
     engine.gravity.x = 0;
-    engine.gravity.y = 1.15;
+    engine.gravity.y = 1.12;
 
-    const wallThick = 48;
+    const wallThick = 60;
     const wallOpts = {
       isStatic: true,
-      friction: 0.4,
+      friction: 0.45,
+      frictionStatic: 0.6,
       restitution: 0.1,
+      slop: 0.01,
       label: 'wall'
     };
 
+    // 左右壁の内面 = BOX_LEFT / BOX_RIGHT、底の上面 = BOX_BOTTOM（木枠内線と0px一致）
     const leftWall = Matter.Bodies.rectangle(
       BOX_LEFT - wallThick / 2,
       (BOX_TOP + BOX_BOTTOM) / 2,
       wallThick,
-      BOX_BOTTOM - BOX_TOP + 160,
+      BOX_BOTTOM - BOX_TOP + 220,
       wallOpts
     );
     const rightWall = Matter.Bodies.rectangle(
       BOX_RIGHT + wallThick / 2,
       (BOX_TOP + BOX_BOTTOM) / 2,
       wallThick,
-      BOX_BOTTOM - BOX_TOP + 160,
+      BOX_BOTTOM - BOX_TOP + 220,
       wallOpts
     );
     const floorWall = Matter.Bodies.rectangle(
@@ -518,22 +520,22 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
     score += pts;
     updateScoreHud();
 
-    // 進化先が大きい場合に壁・床へめり込まないよう安全クランプ
-    const padX = pref.halfWidthPx + 4;
-    const padY = pref.halfHeightPx + 4;
-    const safeX = Math.max(BOX_LEFT + padX, Math.min(BOX_RIGHT - padX, midX));
-    const safeY = Math.max(BOX_TOP + 10, Math.min(BOX_BOTTOM - padY, midY));
+    // 進化先が大きい場合に壁・床へ1pxもめり込まないよう重心基準バウンズで厳密クランプ
+    const rb = pref.relBoundsPx;
+    const minX = BOX_LEFT - rb.minX + 1.5;
+    const maxX = BOX_RIGHT - rb.maxX - 1.5;
+    const minY = BOX_TOP + 6;
+    const maxY = BOX_BOTTOM - rb.maxY - 1.5;
+    const safeX = minX >= maxX ? (BOX_LEFT + BOX_RIGHT) / 2 : Math.max(minX, Math.min(maxX, midX));
+    const safeY = Math.max(minY, Math.min(maxY, midY));
 
-    const evolvedBody = createPrefectureBody(newIndex, safeX, safeY, {
-      happyUntil: now + 1150,
-      scaleAnim: 0.72
-    });
-    Matter.Body.setVelocity(evolvedBody, { x: 0, y: -1.1 });
+    const evolvedBody = createPrefectureBody(newIndex, safeX, safeY);
+    Matter.Body.setVelocity(evolvedBody, { x: 0, y: -0.9 });
     Matter.World.add(engine.world, evolvedBody);
 
     Audio.playEvolve(newIndex);
     spawnBurstParticles(safeX, safeY, pref.fillTop, 14 + newIndex);
-    spawnPopup(safeX, safeY - 10, pref.shortName + '! +' + pts, pref.strokeDark, 14 + Math.min(5, Math.floor(newIndex / 2)));
+    spawnPopup(safeX, safeY - 10, pref.shortName + '! +' + pts, pref.strokeColor, 14 + Math.min(5, Math.floor(newIndex / 2)));
 
     handlePostEvolutionHooks(newIndex);
   }
@@ -597,9 +599,7 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
     if (!isPlaying || isPaused || !canDrop) return;
     const prefIdx = currentPrefIndex;
     const x = clampDropX(dropX, prefIdx);
-    const body = createPrefectureBody(prefIdx, x, DROP_Y, { scaleAnim: 0.92 });
-    // ランダムなわずかな傾きを与えると都道府県の引っかかり・転がりがさらに楽しくなる
-    Matter.Body.setAngle(body, (Math.random() - 0.5) * 0.14);
+    const body = createPrefectureBody(prefIdx, x, DROP_Y);
     Matter.World.add(engine.world, body);
 
     Audio.playDrop();
@@ -654,18 +654,16 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
     updateAttackStockUI();
 
     const pref = PREFECTURES[item.prefIndex];
-    const pad = pref.halfWidthPx + 8;
-    const minX = BOX_LEFT + pad;
-    const maxX = BOX_RIGHT - pad;
+    const rb = pref.relBoundsPx;
+    const minX = BOX_LEFT - rb.minX + 4;
+    const maxX = BOX_RIGHT - rb.maxX - 4;
     const randX = minX >= maxX
       ? (BOX_LEFT + BOX_RIGHT) / 2
       : minX + Math.random() * (maxX - minX);
 
     const body = createPrefectureBody(item.prefIndex, randX, DROP_Y - 4, {
-      isAttackDrop: true,
-      scaleAnim: 0.85
+      isAttackDrop: true
     });
-    Matter.Body.setAngle(body, (Math.random() - 0.5) * 0.3);
     Matter.World.add(engine.world, body);
 
     Audio.playAttackReceive();
@@ -700,9 +698,14 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
 
   function updateGameStep(dtMs) {
     if (!isPlaying || isPaused) return;
-    const clampedDt = Math.min(dtMs, 32);
+    const clampedDt = Math.min(dtMs, 24);
 
-    Matter.Engine.update(engine, clampedDt);
+    // 2サブステップ更新：細い半島同士のめり込み・すり抜けを徹底防止
+    const subSteps = 2;
+    const stepDt = clampedDt / subSteps;
+    for (let s = 0; s < subSteps; s++) {
+      Matter.Engine.update(engine, stepDt);
+    }
 
     const now = performance.now();
     const bodies = engine.world.bodies;
@@ -712,9 +715,6 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
     for (let i = 0; i < bodies.length; i++) {
       const b = bodies[i];
       if (!b.isPrefecture) continue;
-      if (b.scaleAnim < 1) {
-        b.scaleAnim = Math.min(1, b.scaleAnim + clampedDt * 0.0045);
-      }
       if (now - b.spawnedAt < OVERFLOW_GRACE_MS) continue;
       if (b.bounds.min.y < DEADLINE_Y) {
         overLine = true;
@@ -859,31 +859,23 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
       ctx.fillRect(BOX_LEFT, DEADLINE_Y - 2, (BOX_RIGHT - BOX_LEFT) * dangerRatio, 4);
     }
 
-    // ドロップガイド線＆待機中の都道府県
+    // ドロップガイド線＆待機中の都道府県（物理ボディ生成位置と0px一致）
     if (isPlaying && canDrop) {
       const clampedX = clampDropX(dropX, currentPrefIndex);
       ctx.save();
       ctx.setLineDash([4, 5]);
       ctx.strokeStyle = 'rgba(130, 102, 72, 0.36)';
-      ctx.lineWidth = 1.6;
+      ctx.lineWidth = 1.4;
       ctx.beginPath();
       ctx.moveTo(clampedX, DROP_Y + 8);
-      ctx.lineTo(clampedX, BOX_BOTTOM - 2);
+      ctx.lineTo(clampedX, BOX_BOTTOM);
       ctx.stroke();
       ctx.restore();
 
-      ctx.save();
-      ctx.translate(clampedX, DROP_Y);
-      drawPrefectureShape(ctx, currentPrefIndex, {
-        scale: PREFECTURES[currentPrefIndex].scale,
-        showFace: true,
-        showLabel: true,
-        mood: 'normal'
-      });
-      ctx.restore();
+      drawHeldPrefecture(ctx, currentPrefIndex, clampedX, DROP_Y);
     }
 
-    // 物理ワールド内のすべての都道府県を描画
+    // 物理ワールド内のすべての都道府県を描画（見た目輪郭＝物理当たり判定 1pxもズレなし）
     if (engine) {
       const now = performance.now();
       const bodies = engine.world.bodies;
@@ -891,49 +883,37 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
         const body = bodies[i];
         if (!body.isPrefecture) continue;
 
-        let mood = 'normal';
-        if (body.isAttackDrop && now - body.spawnedAt < 2200) {
-          mood = 'attack';
-        } else if (now < body.happyUntil) {
-          mood = 'happy';
-        } else if (overflowMs > 300 && body.bounds.min.y < DEADLINE_Y + 26) {
-          mood = 'danger';
-        } else if (Math.sin(now * 0.0022 + body.blinkPhase) > 0.965) {
-          mood = 'blink';
-        }
-
-        ctx.save();
-        ctx.translate(body.position.x, body.position.y);
-        ctx.rotate(body.angle);
-        if (body.scaleAnim && body.scaleAnim < 1) {
-          ctx.scale(body.scaleAnim, body.scaleAnim);
-        }
-        ctx.translate(body.prefOffset.x, body.prefOffset.y);
-        drawPrefectureShape(ctx, body.prefIndex, {
-          scale: PREFECTURES[body.prefIndex].scale,
-          showFace: true,
-          showLabel: true,
-          mood: mood
-        });
-        ctx.restore();
+        const isAttack = !!(body.isAttackDrop && now - body.spawnedAt < 2200);
+        const isDanger = !!(overflowMs > 300 && body.bounds.min.y < DEADLINE_Y + 26);
+        drawPrefectureBody(ctx, body, { isAttack: isAttack, isDanger: isDanger });
       }
     }
 
-    // 木枠の箱フレーム（左・右・下）
+    // 木枠の箱フレーム（内側エッジが BOX_LEFT / BOX_RIGHT / BOX_BOTTOM と 0px 完全一致）
+    const frameW = 9;
     ctx.save();
-    ctx.strokeStyle = '#b47d4c';
-    ctx.lineWidth = 10;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.beginPath();
-    ctx.moveTo(BOX_LEFT - 4, BOX_TOP);
-    ctx.lineTo(BOX_LEFT - 4, BOX_BOTTOM + 4);
-    ctx.lineTo(BOX_RIGHT + 4, BOX_BOTTOM + 4);
-    ctx.lineTo(BOX_RIGHT + 4, BOX_TOP);
-    ctx.stroke();
+    ctx.fillStyle = '#b47d4c';
+    // 左枠：x = [BOX_LEFT - frameW, BOX_LEFT]
+    ctx.fillRect(BOX_LEFT - frameW, BOX_TOP, frameW, BOX_BOTTOM - BOX_TOP + frameW);
+    // 右枠：x = [BOX_RIGHT, BOX_RIGHT + frameW]
+    ctx.fillRect(BOX_RIGHT, BOX_TOP, frameW, BOX_BOTTOM - BOX_TOP + frameW);
+    // 底枠：y = [BOX_BOTTOM, BOX_BOTTOM + frameW]
+    ctx.fillRect(BOX_LEFT - frameW, BOX_BOTTOM, (BOX_RIGHT - BOX_LEFT) + frameW * 2, frameW);
 
-    ctx.strokeStyle = '#dfae79';
-    ctx.lineWidth = 4;
+    // 木目のハイライト帯（完全に枠の内部に描画）
+    ctx.fillStyle = '#dfae79';
+    ctx.fillRect(BOX_LEFT - frameW + 2.5, BOX_TOP + 2, 4, BOX_BOTTOM - BOX_TOP + frameW - 4);
+    ctx.fillRect(BOX_RIGHT + 2.5, BOX_TOP + 2, 4, BOX_BOTTOM - BOX_TOP + frameW - 4);
+    ctx.fillRect(BOX_LEFT - frameW + 2.5, BOX_BOTTOM + 2.5, (BOX_RIGHT - BOX_LEFT) + frameW * 2 - 5, 4);
+
+    // 内側境界ライン（物理壁の正確な位置を明示）
+    ctx.strokeStyle = '#8b5b31';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(BOX_LEFT - 0.5, BOX_TOP);
+    ctx.lineTo(BOX_LEFT - 0.5, BOX_BOTTOM + 0.5);
+    ctx.lineTo(BOX_RIGHT + 0.5, BOX_BOTTOM + 0.5);
+    ctx.lineTo(BOX_RIGHT + 0.5, BOX_TOP);
     ctx.stroke();
     ctx.restore();
 

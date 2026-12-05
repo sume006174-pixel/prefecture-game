@@ -133,8 +133,32 @@ body {
 
 .icon-btn.muted,
 .hud-btn.muted {
-  opacity: 0.45;
-  filter: grayscale(0.7);
+  opacity: 0.55;
+}
+
+.audio-svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  display: block;
+}
+
+.audio-svg .svg-mute-slash {
+  display: none;
+  stroke: var(--accent-danger);
+  stroke-width: 2.2;
+}
+
+.audio-btn.muted .svg-mute-slash {
+  display: inline;
+}
+
+.audio-btn.muted .svg-wave {
+  opacity: 0.25;
 }
 
 .icon-btn:active,

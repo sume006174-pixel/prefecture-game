@@ -1,14 +1,14 @@
-const CACHE_NAME = 'prefecture-game-v2';
+const CACHE_NAME = 'prefecture-game-v3';
 const ASSETS = [
   './',
   './index.html',
-  './style.css',
-  './prefectures.js',
-  './audio.js',
-  './multi.js',
-  './game.js',
-  './lib/matter.min.js',
-  './manifest.json',
+  './style.css?v=3',
+  './prefectures.js?v=3',
+  './audio.js?v=3',
+  './multi.js?v=3',
+  './game.js?v=3',
+  './lib/matter.min.js?v=3',
+  './manifest.json?v=3',
   './icon.svg'
 ];
 
