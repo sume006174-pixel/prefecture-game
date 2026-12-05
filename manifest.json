@@ -1,0 +1,19 @@
+{
+  "name": "都道府県ゲーム",
+  "short_name": "都道府県ゲーム",
+  "description": "日本の都道府県の形が落ちてくっつく！最大4人対戦・共有ランキング対応の落ちものパズルゲーム",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f6efe0",
+  "theme_color": "#f6efe0",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

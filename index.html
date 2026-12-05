@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="都道府県ゲーム">
+  <meta name="theme-color" content="#f6efe0">
+  <title>都道府県ゲーム</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/svg+xml" href="icon.svg">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="app">
+    <!-- ==================== タイトル画面 ==================== -->
+    <section id="title-screen" class="screen active" aria-label="タイトル画面">
+      <div class="title-card">
+        <div class="title-top-row">
+          <div class="title-best-pill">BEST <span id="title-best-score">0</span></div>
+          <div class="title-audio-btns">
+            <button type="button" id="title-btn-se" class="icon-btn" aria-label="効果音切替" title="効果音">🔊</button>
+            <button type="button" id="title-btn-bgm" class="icon-btn" aria-label="BGM切替" title="BGM">🎵</button>
+          </div>
+        </div>
+
+        <div class="title-hero">
+          <canvas id="title-hero-canvas" width="320" height="126" aria-hidden="true"></canvas>
+          <h1 class="game-title">都道府県ゲーム</h1>
+          <p class="game-subtitle">香川から北海道へ！くっつけて大きくしよう</p>
+        </div>
+
+        <div class="name-input-box">
+          <label for="player-name-input" class="name-label">なまえ（ランキング・対戦用）</label>
+          <input
+            type="text"
+            id="player-name-input"
+            maxlength="12"
+            placeholder="ななし"
+            autocomplete="nickname"
+            enterkeyhint="done"
+          >
+        </div>
+
+        <div class="title-actions">
+          <button type="button" id="btn-play-solo" class="main-btn btn-solo">
+            <span class="btn-emoji">🗾</span>
+            <span class="btn-label">1人で遊ぶ</span>
+          </button>
+          <button type="button" id="btn-play-multi" class="main-btn btn-multi">
+            <span class="btn-emoji">👥</span>
+            <span class="btn-label">みんなで対戦（2〜4人）</span>
+          </button>
+          <button type="button" id="btn-open-ranking" class="main-btn btn-ranking">
+            <span class="btn-emoji">🏆</span>
+            <span class="btn-label">ランキング・対戦戦歴</span>
+          </button>
+        </div>
+
+        <p class="title-hint">同じ都道府県どうしがぶつかると進化！北海道どうしで消滅＋66点</p>
+      </div>
+    </section>
+
+    <!-- ==================== ゲーム画面 ==================== -->
+    <section id="game-screen" class="screen" aria-label="ゲーム画面">
+      <!-- 上部HUD -->
+      <header id="game-hud">
+        <div class="hud-stat">
+          <span class="hud-label">SCORE</span>
+          <span id="hud-score" class="hud-value">0</span>
+        </div>
+        <div class="hud-stat">
+          <span class="hud-label">BEST</span>
+          <span id="hud-best" class="hud-value">0</span>
+        </div>
+        <div class="hud-next">
+          <span class="hud-label">NEXT</span>
+          <canvas id="next-canvas" width="52" height="44" aria-label="次の都道府県"></canvas>
+        </div>
+        <div class="hud-controls">
+          <button type="button" id="btn-se" class="hud-btn" aria-label="効果音" title="効果音">🔊</button>
+          <button type="button" id="btn-bgm" class="hud-btn" aria-label="BGM" title="BGM">🎵</button>
+          <button type="button" id="btn-giveup" class="hud-btn hud-btn-giveup" aria-label="ギブアップ" title="ギブアップ">ギブアップ</button>
+        </div>
+      </header>
+
+      <!-- マルチ対戦用ステータスバー（対戦時のみ表示） -->
+      <div id="multi-bar" class="hidden">
+        <div class="multi-bar-top">
+          <div id="multi-rule-pill" class="multi-pill">オリジナル</div>
+          <div id="multi-timer-pill" class="multi-pill hidden">⏱️ 05:00</div>
+          <div id="multi-attack-pill" class="multi-pill hidden">⚡ 0/5</div>
+          <div id="attack-stock-wrap" class="attack-stock hidden" aria-label="攻撃ストック">
+            <span class="stock-label">被弾</span>
+            <span id="attack-slot-0" class="stock-slot">−</span>
+            <span id="attack-slot-1" class="stock-slot">−</span>
+          </div>
+        </div>
+        <!-- タイムリミット用 虹ゲージ -->
+        <div id="rainbow-gauge-wrap" class="rainbow-gauge-wrap hidden">
+          <div class="rainbow-gauge-track">
+            <div id="rainbow-gauge-fill" class="rainbow-gauge-fill"></div>
+          </div>
+          <span id="rainbow-speed-tag" class="rainbow-speed-tag">×1.0</span>
+        </div>
+        <!-- 対戦相手スコア一覧 -->
+        <div id="opponents-strip" class="opponents-strip"></div>
+      </div>
+
+      <!-- プレイエリア（Matter.js Canvas） -->
+      <main id="play-area">
+        <div id="canvas-shell">
+          <canvas id="game-canvas"></canvas>
+          <div id="attack-toast" class="attack-toast hidden"></div>
+          <div id="danger-banner" class="danger-banner hidden">⚠️ ライン注意！</div>
+        </div>
+      </main>
+
+      <!-- 下部：シンカの輪 -->
+      <footer id="evolution-bar" aria-label="シンカの輪">
+        <div class="evo-header">
+          <span class="evo-title">シンカの輪</span>
+          <span class="evo-note">香川 → … → 北海道（北海道×2で消滅+66）</span>
+        </div>
+        <canvas id="evolution-canvas" width="380" height="54"></canvas>
+      </footer>
+    </section>
+
+    <!-- ==================== ランキング・対戦戦歴モーダル ==================== -->
+    <div id="ranking-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ranking-modal-title">
+      <div class="modal-card modal-card-wide">
+        <div class="modal-header">
+          <h2 id="ranking-modal-title">🏆 ランキング・対戦戦歴</h2>
+          <button type="button" id="btn-close-ranking" class="modal-close" aria-label="閉じる">✕</button>
+        </div>
+
+        <div class="tab-bar">
+          <button type="button" id="tab-score" class="tab-btn active">🏆 スコアTOP 100</button>
+          <button type="button" id="tab-matches" class="tab-btn">⚔️ 対戦戦歴</button>
+        </div>
+
+        <div class="ranking-meta-row">
+          <span id="ranking-source-badge" class="source-badge">ローカル保存</span>
+          <button type="button" id="btn-refresh-ranking" class="mini-btn">🔄 更新</button>
+        </div>
+
+        <!-- 対戦戦歴サマリー（戦歴タブ時のみ表示） -->
+        <div id="match-summary-bar" class="match-summary-bar hidden"></div>
+
+        <!-- スクロールリスト（iPhone実機縦スクロール対応） -->
+        <div id="ranking-list" class="ranking-list scrollable"></div>
+
+        <div class="modal-footer">
+          <button type="button" id="btn-ranking-ok" class="sub-btn">とじる</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== マルチ：役割選択モーダル ==================== -->
+    <div id="multi-role-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="multi-role-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="multi-role-title">👥 みんなで対戦（2〜4人）</h2>
+          <button type="button" id="btn-close-role" class="modal-close" aria-label="閉じる">✕</button>
+        </div>
+        <p class="modal-desc">
+          役割を選んでください。ホストが1人部屋を作り、他のメンバーが参加者として入ります（ルームコード不要）。
+        </p>
+        <div class="role-btn-group">
+          <button type="button" id="btn-role-host" class="main-btn btn-host">
+            <span class="btn-emoji">👑</span>
+            <span class="btn-stack">
+              <span class="btn-label">部屋をつくる（ホスト）</span>
+              <span class="btn-sub">ルール選択・ゲーム開始を担当</span>
+            </span>
+          </button>
+          <button type="button" id="btn-role-guest" class="main-btn btn-guest">
+            <span class="btn-emoji">🙋</span>
+            <span class="btn-stack">
+              <span class="btn-label">部屋に入る（参加者）</span>
+              <span class="btn-sub">ホストの部屋へ参加して待機</span>
+            </span>
+          </button>
+        </div>
+        <div class="modal-footer">
+          <button type="button" id="btn-role-home" class="sub-btn">🏠 トップに戻る</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== マルチ：ロビーモーダル ==================== -->
+    <div id="multi-lobby-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="lobby-title">
+      <div class="modal-card modal-card-wide">
+        <div class="modal-header">
+          <h2 id="lobby-title">👥 対戦ロビー</h2>
+          <span id="lobby-conn-badge" class="conn-badge">接続中…</span>
+        </div>
+
+        <div id="lobby-role-banner" class="role-banner"></div>
+
+        <!-- ルール選択 -->
+        <div class="lobby-section">
+          <div class="lobby-section-title">対戦ルール</div>
+          <div id="rule-selector" class="rule-grid">
+            <button type="button" class="rule-card active" data-rule="original">
+              <span class="rule-name">🗾 オリジナル</span>
+              <span class="rule-desc">王道のスコア勝負</span>
+            </button>
+            <button type="button" class="rule-card" data-rule="timelimit">
+              <span class="rule-name">⏱️ タイムリミット</span>
+              <span class="rule-desc">5分・虹ゲージ加速</span>
+            </button>
+            <button type="button" class="rule-card" data-rule="attack">
+              <span class="rule-name">⚡ アタック</span>
+              <span class="rule-desc">5進化で送信・生存戦</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 参加者リスト -->
+        <div class="lobby-section">
+          <div class="lobby-section-title">
+            参加者 <span id="lobby-player-count">(1/4)</span>
+          </div>
+          <div id="lobby-player-list" class="lobby-player-list"></div>
+        </div>
+
+        <p id="lobby-status-msg" class="lobby-status-msg">他のプレイヤーの参加を待っています…</p>
+
+        <div class="lobby-actions">
+          <button type="button" id="btn-multi-start" class="main-btn btn-solo hidden" disabled>
+            🎮 ゲーム開始（2〜4人）
+          </button>
+          <div class="lobby-sub-actions">
+            <button type="button" id="btn-lobby-reset" class="sub-btn">🔄 通信リセット</button>
+            <button type="button" id="btn-lobby-home" class="sub-btn">🏠 トップに戻る</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== ギブアップ確認モーダル ==================== -->
+    <div id="giveup-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-card modal-card-sm">
+        <h2 class="center-title">ギブアップしますか？</h2>
+        <p id="giveup-desc" class="modal-desc center-text">現在のスコアでゲームを終了します。</p>
+        <div class="confirm-actions">
+          <button type="button" id="btn-giveup-confirm" class="main-btn btn-danger">終了する</button>
+          <button type="button" id="btn-giveup-cancel" class="sub-btn">続ける</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== ソロ結果モーダル ==================== -->
+    <div id="solo-result-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-card modal-card-sm">
+        <div id="solo-result-badge" class="result-badge">GAME OVER</div>
+        <h2 id="solo-result-title" class="center-title">おつかれさま！</h2>
+        <div class="result-score-box">
+          <span class="result-score-label">SCORE</span>
+          <span id="solo-result-score" class="result-score-val">0</span>
+          <span id="solo-result-newbest" class="new-best-tag hidden">✨ NEW BEST!</span>
+        </div>
+        <p id="solo-result-rank-msg" class="modal-desc center-text"></p>
+        <div class="confirm-actions">
+          <button type="button" id="btn-solo-retry" class="main-btn btn-solo">🔄 もう1回遊ぶ</button>
+          <button type="button" id="btn-solo-ranking" class="sub-btn">🏆 ランキングを見る</button>
+          <button type="button" id="btn-solo-home" class="sub-btn">🏠 トップに戻る</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== マルチ終了待機モーダル ==================== -->
+    <div id="multi-waiting-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-card">
+        <div class="result-badge">FINISH</div>
+        <h2 class="center-title">⏳ 結果を待っています…</h2>
+        <p id="waiting-my-score" class="modal-desc center-text"></p>
+        <div id="waiting-player-list" class="lobby-player-list"></div>
+        <p class="tiny-note">※終了信号は3秒ごとに自動再送されます</p>
+        <div class="lobby-sub-actions">
+          <button type="button" id="btn-waiting-recheck" class="sub-btn">🔄 結果を再確認</button>
+          <button type="button" id="btn-waiting-home" class="sub-btn">🏠 トップに戻る</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== マルチ最終リザルトモーダル ==================== -->
+    <div id="multi-result-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-card modal-card-wide">
+        <div id="multi-result-rule" class="result-badge">対戦結果</div>
+        <h2 id="multi-result-headline" class="center-title">🏆 対戦結果</h2>
+        <div id="multi-result-list" class="multi-result-list scrollable"></div>
+        <p id="multi-result-save-msg" class="tiny-note"></p>
+        <div class="confirm-actions">
+          <button type="button" id="btn-multi-back-lobby" class="main-btn btn-multi">🔁 ロビーに戻る</button>
+          <div class="lobby-sub-actions">
+            <button type="button" id="btn-multi-open-history" class="sub-btn">⚔️ 戦歴を見る</button>
+            <button type="button" id="btn-multi-home" class="sub-btn">🏠 トップに戻る</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="lib/matter.min.js"></script>
+  <script src="prefectures.js"></script>
+  <script src="audio.js"></script>
+  <script src="multi.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>

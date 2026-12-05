@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fff8e8"/>
+      <stop offset="100%" stop-color="#f2e2c4"/>
+    </linearGradient>
+    <linearGradient id="hk" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#7cd4ff"/>
+      <stop offset="100%" stop-color="#48b2f0"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <circle cx="256" cy="256" r="210" fill="#ffffff" opacity="0.55"/>
+  <!-- Simplified cute Hokkaido silhouette -->
+  <path d="M242 92 L292 146 L384 198 L416 184 L412 232 L364 252 L344 316 L288 342 L252 308 L216 332 L188 388 L142 406 L120 374 L148 318 L124 274 L172 248 L194 196 L214 114 Z"
+        fill="url(#hk)" stroke="#ffffff" stroke-width="14" stroke-linejoin="round"/>
+  <!-- Cute face -->
+  <circle cx="238" cy="236" r="14" fill="#3b2c22"/>
+  <circle cx="304" cy="236" r="14" fill="#3b2c22"/>
+  <circle cx="233" cy="231" r="4.5" fill="#ffffff"/>
+  <circle cx="299" cy="231" r="4.5" fill="#ffffff"/>
+  <ellipse cx="216" cy="256" rx="14" ry="8" fill="#ff8ea4" opacity="0.65"/>
+  <ellipse cx="326" cy="256" rx="14" ry="8" fill="#ff8ea4" opacity="0.65"/>
+  <path d="M256 252 Q271 270 286 252" fill="none" stroke="#3b2c22" stroke-width="8" stroke-linecap="round"/>
+</svg>
