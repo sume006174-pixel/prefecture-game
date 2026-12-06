@@ -1,15 +1,15 @@
-const CACHE_NAME = 'prefecture-game-v4';
+const CACHE_NAME = 'prefecture-game-v10';
 const ASSETS = [
   './',
   './index.html',
-  './style.css?v=4',
-  './prefecture_shapes.js?v=4',
-  './prefectures.js?v=4',
-  './audio.js?v=4',
-  './multi.js?v=4',
-  './game.js?v=4',
-  './lib/matter.min.js?v=4',
-  './manifest.json?v=4',
+  './style.css?v=10',
+  './prefecture_shapes.js?v=10',
+  './prefectures.js?v=10',
+  './audio.js?v=10',
+  './multi.js?v=10',
+  './game.js?v=10',
+  './lib/matter.min.js?v=10',
+  './manifest.json?v=10',
   './icon.svg'
 ];
 
@@ -29,10 +29,9 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = event.request.url;
-  // Never cache ntfy.sh SSE/POST or Google Apps Script ranking API calls
+  // Google Apps Script API（ランキング・対戦同期）はキャッシュしない
   if (
     event.request.method !== 'GET' ||
-    url.includes('ntfy.sh') ||
     url.includes('script.google.com') ||
     url.includes('script.googleusercontent.com')
   ) {

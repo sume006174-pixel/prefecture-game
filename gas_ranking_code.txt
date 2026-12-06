@@ -1,31 +1,33 @@
 /**
  * ============================================================
- * 都道府県ゲーム 共有ランキング（TOP 100）＆ 対戦戦歴（最新100戦）
- * Google Apps Script コード（そのまま貼り付け可能）
+ * 都道府県ゲーム 共有ランキング（TOP 100）・対戦戦歴（100戦）・
+ * CacheService超高速オンライン対戦（2〜4人） Google Apps Script
  * ============================================================
- * 【セットアップ手順（無料・約2分）】
- * 1. 新しい Google スプレッドシートを作成し、メニュー「拡張機能」＞「Apps Script」を開きます。
- * 2. エディタのコードをすべて消し、このファイルの内容をそのまま貼り付けて保存します。
- * 3. 右上の「デプロイ」＞「新しいデプロイ」をクリックします。
- *    - 種類の選択：ウェブアプリ
- *    - 次のユーザーとして実行：自分
- *    - アクセスできるユーザー：全員
- * 4. 表示されたウェブアプリURL（https://script.google.com/macros/s/.../exec）をコピーし、
- *    game.js 先頭の RANKING_API_URL = "ここに貼り付け"; に設定してください。
+ * 【セットアップ・更新手順（無料・約2分）】
+ * 1. Google スプレッドシートの「拡張機能」＞「Apps Script」を開きます。
+ * 2. コードをすべて消し、このファイルの内容をそのまま貼り付けて保存します。
+ * 3. 右上の「デプロイ」＞「デプロイを管理」＞鉛筆アイコン（編集）＞
+ *    バージョンを「新バージョン」に変更して「デプロイ」を押すと、URLを変えずに更新できます！
+ *    （初回は「新しいデプロイ」＞種類「ウェブアプリ」、実行「自分」、アクセス「全員」）
  *
- * 【シート構成（初回アクセス時に自動作成されます）】
- * - 1シート目：個人スコアTOP 100（ヘッダー自動作成）
- * - 2シート目「対戦履歴」：最新100戦のマルチ対戦結果（自動作成＆matchId重複防止）
+ * 【データ構成】
+ * - 1シート目：個人スコアTOP 100（MAX_TOP = 100）
+ * - 2シート目「対戦履歴」：最新100戦の対戦戦歴（MAX_MATCHES = 100、matchId重複防止）
+ * - CacheService（キー：prefecture_vs_room）：2〜4人オンライン対戦の超高速メモリ同期
  */
 
 const MAX_TOP = 100;
 const MAX_MATCHES = 100;
 const MATCH_SHEET_NAME = '対戦履歴';
+const VS_CACHE_KEY = 'prefecture_vs_room';
+const VS_CACHE_TTL_SEC = 3600;
+const VS_MAX_PLAYERS = 4;
+const VS_VALID_RULES = { mirror50: true, timelimit: true, attack: true };
 
 /**
  * GETリクエスト
- * - ?type=score（またはパラメータなし）：個人スコアTOP 100を返す
- * - ?type=matches：対戦履歴の最新100戦を新しい順で返す
+ * - ?type=score（またはパラメータなし）：個人スコアTOP 100＋総件数を返す
+ * - ?type=matches：直近100戦の対戦戦歴＋総件数を新しい順で返す
  */
 function doGet(e) {
   try {
@@ -48,9 +50,11 @@ function doGet(e) {
 
 /**
  * POSTリクエスト
- * - body.type === 'match'：「対戦履歴」シートへ保存（matchId重複防止）し、最新100戦を返す
- * - その他：1シート目へ個人スコアを保存し、TOP 100と順位を返す
- * ※フロント側からは CORS 回避のため Content-Type: text/plain で JSON 文字列が送信されます
+ * - body.type が vs_*：CacheService 高速対戦API
+ *   (vs_create / vs_join / vs_rule / vs_start / vs_sync / vs_leave / vs_reset)
+ * - body.type === 'match'：「対戦履歴」シートへ対戦戦歴を保存（matchId重複防止）
+ * - その他：1シート目へ個人スコアを登録し、TOP 100と順位を返す
+ * ※フロント側からは CORS 回避のため Content-Type: text/plain; charset=utf-8 で JSON 文字列が送られます
  */
 function doPost(e) {
   const lock = LockService.getScriptLock();
@@ -58,16 +62,441 @@ function doPost(e) {
   try {
     const raw = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
     const body = JSON.parse(raw);
+    const type = body && body.type ? String(body.type) : 'score';
 
-    if (body && body.type === 'match') {
-      return handleMatchPost_(body);
-    }
+    if (type === 'vs_create') return handleVsCreate_(body);
+    if (type === 'vs_join') return handleVsJoin_(body);
+    if (type === 'vs_rule') return handleVsRule_(body);
+    if (type === 'vs_start') return handleVsStart_(body);
+    if (type === 'vs_sync') return handleVsSync_(body);
+    if (type === 'vs_leave') return handleVsLeave_(body);
+    if (type === 'vs_reset') return handleVsReset_();
+    if (type === 'match') return handleMatchPost_(body);
     return handleScorePost_(body);
   } catch (err) {
     return jsonResponse_({ ok: false, error: String(err) });
   } finally {
     lock.releaseLock();
   }
+}
+
+// ============================================================
+// CacheService 超高速オンライン対戦 API（2〜4人）
+// ============================================================
+
+function loadVsRoom_() {
+  const cache = CacheService.getScriptCache();
+  const raw = cache.get(VS_CACHE_KEY);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch (_) {
+    return null;
+  }
+}
+
+function saveVsRoom_(room) {
+  const cache = CacheService.getScriptCache();
+  room.updatedAt = Date.now();
+  cache.put(VS_CACHE_KEY, JSON.stringify(room), VS_CACHE_TTL_SEC);
+}
+
+function clearVsRoom_() {
+  const cache = CacheService.getScriptCache();
+  cache.remove(VS_CACHE_KEY);
+}
+
+function makeVsPlayer_(id, name, isHost) {
+  return {
+    id: sanitizeText_(id, 64),
+    name: sanitizeName_(name),
+    isHost: !!isHost,
+    score: 0,
+    danger: 0,
+    dropsLeft: 50,
+    alive: true,
+    finished: false,
+    targetCleared: false,
+    targetClearedAt: 0,
+    finishedAt: 0,
+    reason: '',
+    lastSeen: Date.now()
+  };
+}
+
+function handleVsCreate_(body) {
+  const playerId = sanitizeText_(body.playerId, 64);
+  if (!playerId) return jsonResponse_({ ok: false, error: 'Missing playerId' });
+
+  const rule = VS_VALID_RULES[body.rule] ? String(body.rule) : 'mirror50';
+  const room = {
+    roomId: 'room_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+    hostId: playerId,
+    rule: rule,
+    status: 'lobby', // 'lobby' | 'playing' | 'finished'
+    seed: 0,
+    matchId: '',
+    startAt: 0,
+    finishedAt: 0,
+    savedToSheet: false,
+    attackSeq: 0,
+    attacks: [],
+    results: [],
+    players: [makeVsPlayer_(playerId, body.name, true)],
+    updatedAt: Date.now()
+  };
+
+  saveVsRoom_(room);
+  return jsonResponse_({ ok: true, room: buildRoomResponse_(room, playerId, 0) });
+}
+
+function handleVsJoin_(body) {
+  const playerId = sanitizeText_(body.playerId, 64);
+  if (!playerId) return jsonResponse_({ ok: false, error: 'Missing playerId' });
+
+  const room = loadVsRoom_();
+  if (!room) {
+    return jsonResponse_({ ok: false, code: 'NO_ROOM', error: 'ホストの部屋が見つかりません' });
+  }
+
+  // 既に部屋にいる場合はそのまま返す（再接続対応）
+  const existing = findPlayer_(room, playerId);
+  if (existing) {
+    existing.name = sanitizeName_(body.name);
+    existing.lastSeen = Date.now();
+    saveVsRoom_(room);
+    return jsonResponse_({ ok: true, room: buildRoomResponse_(room, playerId, Number(body.lastAttackSeq) || 0) });
+  }
+
+  if (room.status !== 'lobby') {
+    return jsonResponse_({ ok: false, code: 'IN_PROGRESS', error: '現在対戦が進行中です' });
+  }
+
+  if (room.players.length >= VS_MAX_PLAYERS) {
+    return jsonResponse_({ ok: false, code: 'ROOM_FULL', error: '満員（4/4）のため入室できません' });
+  }
+
+  // 参加者は絶対に自動ホスト昇格しない（isHost: false 固定）
+  room.players.push(makeVsPlayer_(playerId, body.name, false));
+  saveVsRoom_(room);
+  return jsonResponse_({ ok: true, room: buildRoomResponse_(room, playerId, 0) });
+}
+
+function handleVsRule_(body) {
+  const playerId = sanitizeText_(body.playerId, 64);
+  const room = loadVsRoom_();
+  if (!room) return jsonResponse_({ ok: false, code: 'NO_ROOM', error: '部屋が見つかりません' });
+  if (room.hostId !== playerId || room.status !== 'lobby') {
+    return jsonResponse_({ ok: false, error: 'ホストのみルールを変更できます' });
+  }
+
+  if (VS_VALID_RULES[body.rule]) {
+    room.rule = String(body.rule);
+    saveVsRoom_(room);
+  }
+  return jsonResponse_({ ok: true, room: buildRoomResponse_(room, playerId, 0) });
+}
+
+function handleVsStart_(body) {
+  const playerId = sanitizeText_(body.playerId, 64);
+  const room = loadVsRoom_();
+  if (!room) return jsonResponse_({ ok: false, code: 'NO_ROOM', error: '部屋が見つかりません' });
+  if (room.hostId !== playerId) {
+    return jsonResponse_({ ok: false, error: 'ホストのみゲームを開始できます' });
+  }
+  if (room.players.length < 2 || room.players.length > VS_MAX_PLAYERS) {
+    return jsonResponse_({ ok: false, error: '2〜4人で開始してください' });
+  }
+
+  const now = Date.now();
+  room.status = 'playing';
+  room.seed = Math.floor(Math.random() * 2147483647) + 1;
+  room.matchId = 'match_' + now.toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+  room.startAt = now;
+  room.finishedAt = 0;
+  room.savedToSheet = false;
+  room.attackSeq = 0;
+  room.attacks = [];
+  room.results = [];
+
+  for (let i = 0; i < room.players.length; i++) {
+    const p = room.players[i];
+    p.score = 0;
+    p.danger = 0;
+    p.dropsLeft = 50;
+    p.alive = true;
+    p.finished = false;
+    p.targetCleared = false;
+    p.targetClearedAt = 0;
+    p.finishedAt = 0;
+    p.reason = '';
+    p.lastSeen = now;
+  }
+
+  saveVsRoom_(room);
+  return jsonResponse_({ ok: true, room: buildRoomResponse_(room, playerId, 0) });
+}
+
+function handleVsSync_(body) {
+  const playerId = sanitizeText_(body.playerId, 64);
+  const lastAttackSeq = Math.max(0, Math.floor(Number(body.lastAttackSeq) || 0));
+  const room = loadVsRoom_();
+  if (!room) {
+    return jsonResponse_({ ok: false, code: 'NO_ROOM', error: '部屋が見つかりません' });
+  }
+
+  const now = Date.now();
+  const me = findPlayer_(room, playerId);
+
+  if (me) {
+    me.lastSeen = now;
+    if (body.name) me.name = sanitizeName_(body.name);
+
+    if (room.status === 'playing') {
+      const nextScore = Math.max(0, Math.floor(Number(body.score) || 0));
+      if (!me.finished || nextScore > me.score) {
+        me.score = nextScore;
+      }
+      me.danger = Math.max(0, Math.min(1, Number(body.danger) || 0));
+      if (body.dropsLeft !== undefined && body.dropsLeft !== null) {
+        me.dropsLeft = Math.max(0, Math.min(50, Math.floor(Number(body.dropsLeft))));
+      }
+
+      // 目標達成（ミラー50球で岩手県作成！）
+      if (body.targetCleared && !me.targetCleared) {
+        me.targetCleared = true;
+        me.targetClearedAt = now;
+        me.finished = true;
+        me.alive = true;
+        me.finishedAt = now;
+        me.reason = 'iwate_clear';
+      }
+
+      // 通常終了・ギブアップ・時間切れ
+      if (body.finished && !me.finished) {
+        me.finished = true;
+        me.alive = !!body.alive;
+        me.finishedAt = now;
+        me.reason = sanitizeText_(body.reason, 24) || 'gameover';
+      }
+
+      // アタック送信キュー（任意タイミングで送信された都道府県を全相手へ配信）
+      if (room.rule === 'attack' && Array.isArray(body.outgoingAttacks) && body.outgoingAttacks.length > 0) {
+        for (let i = 0; i < body.outgoingAttacks.length; i++) {
+          const atk = body.outgoingAttacks[i];
+          if (!atk) continue;
+          const atkId = sanitizeText_(atk.attackId, 64) || ('a_' + now + '_' + i);
+          let exists = false;
+          for (let j = 0; j < room.attacks.length; j++) {
+            if (room.attacks[j].attackId === atkId) { exists = true; break; }
+          }
+          if (!exists) {
+            room.attackSeq++;
+            room.attacks.push({
+              seq: room.attackSeq,
+              attackId: atkId,
+              fromId: playerId,
+              fromName: me.name,
+              prefIndex: Math.max(0, Math.min(10, Math.floor(Number(atk.prefIndex) || 0))),
+              ts: now
+            });
+          }
+        }
+        if (room.attacks.length > 40) {
+          room.attacks = room.attacks.slice(room.attacks.length - 40);
+        }
+      }
+
+      // サーバー側で即座に決着判定（待機フリーズ構造上ゼロ）
+      evaluateVsFinish_(room, now);
+    }
+
+    saveVsRoom_(room);
+  }
+
+  return jsonResponse_({
+    ok: true,
+    room: buildRoomResponse_(room, playerId, lastAttackSeq)
+  });
+}
+
+function evaluateVsFinish_(room, now) {
+  if (room.status !== 'playing') return;
+
+  // 1. ミラー50球：誰か1人が岩手県を作った瞬間に即決着！
+  if (room.rule === 'mirror50') {
+    let anyCleared = false;
+    for (let i = 0; i < room.players.length; i++) {
+      if (room.players[i].targetCleared) {
+        anyCleared = true;
+        break;
+      }
+    }
+    if (anyCleared) {
+      for (let i = 0; i < room.players.length; i++) {
+        if (!room.players[i].finished) {
+          room.players[i].finished = true;
+          room.players[i].finishedAt = now;
+          room.players[i].reason = 'opponent_cleared';
+        }
+      }
+      finalizeVsRoom_(room, now);
+      return;
+    }
+  }
+
+  // 2. アタック：残り未終了（生存者）が1人以下になった瞬間に即決着！
+  if (room.rule === 'attack') {
+    const survivors = [];
+    for (let i = 0; i < room.players.length; i++) {
+      if (!room.players[i].finished) survivors.push(room.players[i]);
+    }
+    if (survivors.length <= 1 && room.players.length >= 2) {
+      if (survivors.length === 1) {
+        survivors[0].alive = true;
+        survivors[0].finished = true;
+        survivors[0].finishedAt = now + 1000;
+        survivors[0].reason = 'survivor';
+      }
+      finalizeVsRoom_(room, now);
+      return;
+    }
+  }
+
+  // 3. 全ルール共通：全員終了で即決着！
+  let allFinished = room.players.length > 0;
+  for (let i = 0; i < room.players.length; i++) {
+    if (!room.players[i].finished) {
+      allFinished = false;
+      break;
+    }
+  }
+  if (allFinished) {
+    finalizeVsRoom_(room, now);
+  }
+}
+
+function finalizeVsRoom_(room, now) {
+  room.status = 'finished';
+  room.finishedAt = now;
+
+  const sorted = room.players.slice().sort(function (a, b) {
+    if (room.rule === 'mirror50') {
+      if (!!a.targetCleared !== !!b.targetCleared) return a.targetCleared ? -1 : 1;
+      if (a.targetCleared && b.targetCleared && a.targetClearedAt !== b.targetClearedAt) {
+        return a.targetClearedAt - b.targetClearedAt;
+      }
+    }
+    if (room.rule === 'attack') {
+      if (!!a.alive !== !!b.alive) return a.alive ? -1 : 1;
+      if (a.finishedAt !== b.finishedAt) return b.finishedAt - a.finishedAt;
+    }
+    if (b.score !== a.score) return b.score - a.score;
+    return String(a.name).localeCompare(String(b.name), 'ja');
+  });
+
+  room.results = sorted.map(function (p, idx) {
+    return {
+      rank: idx + 1,
+      playerId: p.id,
+      name: p.name,
+      score: Math.max(0, Math.floor(p.score || 0)),
+      alive: !!p.alive,
+      targetCleared: !!p.targetCleared,
+      reason: p.reason || 'gameover'
+    };
+  });
+
+  // 決着した瞬間にサーバー側で「対戦履歴」シートへ1回だけ自動保存
+  if (!room.savedToSheet && room.matchId) {
+    room.savedToSheet = true;
+    try {
+      saveMatchToSheet_({
+        matchId: room.matchId,
+        rule: room.rule,
+        finishedAt: now,
+        date: Utilities.formatDate(new Date(now), 'Asia/Tokyo', 'yyyy/MM/dd HH:mm'),
+        players: room.results.map(function (r) {
+          return { rank: r.rank, name: r.name, score: r.score };
+        })
+      });
+    } catch (_) {}
+  }
+}
+
+function handleVsLeave_(body) {
+  const playerId = sanitizeText_(body.playerId, 64);
+  const room = loadVsRoom_();
+  if (!room) return jsonResponse_({ ok: true });
+
+  if (room.status === 'lobby') {
+    if (room.hostId === playerId) {
+      // ホストがロビー退出した場合は部屋を閉じる（参加者は自動昇格しない）
+      clearVsRoom_();
+      return jsonResponse_({ ok: true, closed: true });
+    }
+    room.players = room.players.filter(function (p) { return p.id !== playerId; });
+    saveVsRoom_(room);
+  }
+  return jsonResponse_({ ok: true });
+}
+
+function handleVsReset_() {
+  clearVsRoom_();
+  return jsonResponse_({ ok: true, reset: true });
+}
+
+function findPlayer_(room, playerId) {
+  for (let i = 0; i < room.players.length; i++) {
+    if (room.players[i].id === playerId) return room.players[i];
+  }
+  return null;
+}
+
+function buildRoomResponse_(room, viewerId, lastAttackSeq) {
+  const incomingAttacks = [];
+  if (room.attacks && room.attacks.length > 0) {
+    for (let i = 0; i < room.attacks.length; i++) {
+      const a = room.attacks[i];
+      if (a.seq > lastAttackSeq && a.fromId !== viewerId) {
+        incomingAttacks.push({
+          seq: a.seq,
+          attackId: a.attackId,
+          fromId: a.fromId,
+          fromName: a.fromName,
+          prefIndex: a.prefIndex
+        });
+      }
+    }
+  }
+  return {
+    roomId: room.roomId,
+    hostId: room.hostId,
+    rule: room.rule,
+    status: room.status,
+    seed: room.seed,
+    matchId: room.matchId,
+    startAt: room.startAt,
+    finishedAt: room.finishedAt,
+    players: room.players.map(function (p) {
+      return {
+        id: p.id,
+        name: p.name,
+        isHost: !!p.isHost,
+        score: p.score,
+        danger: p.danger,
+        dropsLeft: p.dropsLeft,
+        alive: !!p.alive,
+        finished: !!p.finished,
+        targetCleared: !!p.targetCleared,
+        reason: p.reason
+      };
+    }),
+    results: room.results || [],
+    incomingAttacks: incomingAttacks,
+    latestAttackSeq: room.attackSeq || 0,
+    serverTime: Date.now()
+  };
 }
 
 // ============================================================
@@ -215,16 +644,12 @@ function ensureMatchSheet_() {
   return sheet;
 }
 
-function handleMatchPost_(body) {
-  const matchId = sanitizeText_(body.matchId, 80);
-  if (!matchId) {
-    return jsonResponse_({ ok: false, error: 'Missing matchId' });
-  }
+function saveMatchToSheet_(record) {
+  const matchId = sanitizeText_(record.matchId, 80);
+  if (!matchId) return { ok: false, duplicate: false };
 
-  const playersRaw = Array.isArray(body.players) ? body.players : [];
-  if (playersRaw.length < 2 || playersRaw.length > 4) {
-    return jsonResponse_({ ok: false, error: 'Invalid players count' });
-  }
+  const playersRaw = Array.isArray(record.players) ? record.players : [];
+  if (playersRaw.length < 2 || playersRaw.length > 4) return { ok: false, duplicate: false };
 
   const players = playersRaw.map(function (p, idx) {
     return {
@@ -236,15 +661,13 @@ function handleMatchPost_(body) {
     return a.rank - b.rank;
   });
 
-  const rule = sanitizeText_(body.rule, 24) || 'original';
+  const rule = sanitizeText_(record.rule, 24) || 'mirror50';
   const now = new Date();
-  const finishedAt = Number(body.finishedAt) || now.getTime();
-  const dateStr = normalizeDateStr_(body.date, new Date(finishedAt));
+  const finishedAt = Number(record.finishedAt) || now.getTime();
+  const dateStr = normalizeDateStr_(record.date, new Date(finishedAt));
   const recordedAt = Utilities.formatDate(now, 'Asia/Tokyo', 'yyyy/MM/dd HH:mm:ss');
 
   const sheet = ensureMatchSheet_();
-
-  // matchId 重複チェック（複数端末から同時送信されても1件のみ記録）
   const lastRow = sheet.getLastRow();
   let isDuplicate = false;
   if (lastRow > 1) {
@@ -276,11 +699,20 @@ function handleMatchPost_(body) {
     ]]);
   }
 
+  return { ok: true, duplicate: isDuplicate, sheet: sheet };
+}
+
+function handleMatchPost_(body) {
+  const res = saveMatchToSheet_(body);
+  if (!res.ok) {
+    return jsonResponse_({ ok: false, error: 'Invalid match payload' });
+  }
+  const sheet = res.sheet || ensureMatchSheet_();
   const totalMatches = Math.max(0, sheet.getLastRow() - 1);
   const matches = getRecentMatches_(sheet, MAX_MATCHES);
   return jsonResponse_({
     ok: true,
-    duplicate: isDuplicate,
+    duplicate: res.duplicate,
     total: totalMatches,
     matches: matches
   });
@@ -291,7 +723,7 @@ function getRecentMatches_(sheet, limit) {
   if (lastRow <= 1) return [];
 
   const totalRows = lastRow - 1;
-  const readCount = Math.min(totalRows, Math.max(limit * 2, 120));
+  const readCount = Math.min(totalRows, Math.max(limit * 2, 140));
   const startRow = Math.max(2, lastRow - readCount + 1);
   const values = sheet.getRange(startRow, 1, lastRow - startRow + 1, 9).getValues();
 
@@ -313,7 +745,7 @@ function getRecentMatches_(sheet, limit) {
 
     matches.push({
       matchId: matchId,
-      rule: String(r[1] || 'original'),
+      rule: String(r[1] || 'mirror50'),
       date: String(r[2] || ''),
       finishedAt: Number(r[3]) || 0,
       players: players

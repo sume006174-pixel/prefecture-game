@@ -1,27 +1,24 @@
 /**
- * 都道府県ゲーム — 最大4人オンライン対戦（ntfy.sh SSE + fetch POST）
+ * 都道府県ゲーム — GAS CacheService 高速メモリ同期マルチ対戦エンジン（2〜4人）
  *
  * 仕様:
- * - 都道府県ゲーム専用の固定ランダム英数字トピック名を使用
- * - 受信: https://ntfy.sh/<TOPIC>/sse（since指定なし＝過去ログを拾わない）
- * - 送信: fetch POST (Content-Type: text/plain)
- * - 役割明示選択: 「部屋をつくる（ホスト）」/「部屋に入る（参加者）」、参加者は絶対に自動ホスト昇格しない
- * - 3ルール: original（オリジナル）/ timelimit（タイムリミット）/ attack（アタック）
- * - フリーズ防止: 終了後 MATCH_RESULT 受信まで3秒ごとに PLAYER_FINISH を再送
+ * - 通信はすべて RANKING_API_URL（Google Apps Script）への fetch POST（Content-Type: text/plain; charset=utf-8）
+ * - エンドポイント: vs_create / vs_join / vs_rule / vs_start / vs_sync / vs_leave / vs_reset
+ * - 役割明示選択: ホスト / 参加者（参加者は絶対に自動ホスト昇格しない）
+ * - 最新3ルール:
+ *   1. mirror50（ミラー50球：共通シード・50球以内・岩手県一番乗り即勝利）
+ *   2. timelimit（タイムリミット：3分間・段階加速＋連打対策）
+ *   3. attack（アタック：5回シンカでストック最大2個・任意タイミング送信・生き残り戦）
+ * - サーバー側で全員終了／目標達成／残り1人生存を即確定し、待機フリーズを構造上ゼロにする
  */
 (function (global) {
   'use strict';
 
-  // 都道府県ゲーム専用の固定ランダム英数字トピック名
-  const NTFY_TOPIC = 'prefgame_jp_k8m3x9v2w5q7';
-  const NTFY_BASE = 'https://ntfy.sh/' + NTFY_TOPIC;
-  const NTFY_SSE_URL = NTFY_BASE + '/sse';
-
   const MAX_PLAYERS = 4;
-  const FINISH_RESEND_MS = 3000;
+  const POLL_INTERVAL_MS = 1600;
 
   const RULE_LABELS = {
-    original: '🗾 オリジナル',
+    mirror50: '🎯 ミラー50球',
     timelimit: '⏱️ タイムリミット',
     attack: '⚡ アタック'
   };
@@ -31,32 +28,41 @@
   }
 
   class MultiManager {
-    constructor(callbacks) {
+    constructor(apiUrl, callbacks) {
+      this.apiUrl = String(apiUrl || '').trim();
       this.cb = callbacks || {};
       this.playerId = makeUid('p');
       this.playerName = 'ななし';
       this.role = null; // 'host' | 'guest' | null
-      this.connected = false;
-      this.eventSource = null;
+      this.phase = 'idle'; // 'idle' | 'lobby' | 'playing' | 'waiting' | 'result'
 
       this.roomId = null;
       this.hostId = null;
-      this.rule = 'original';
-      this.phase = 'idle'; // 'idle' | 'lobby' | 'playing' | 'waiting' | 'result'
-      this.players = []; // [{ id, name, isHost, score, alive, finished, finishedAt, reason }]
-      this.matchId = null;
-      this.matchStartAt = 0;
+      this.rule = 'mirror50';
+      this.players = [];
+      this.seed = 0;
+      this.matchId = '';
+      this.startAt = 0;
       this.finalResults = null;
-      this.resultSavedMatchIds = new Set();
 
-      this.seenMsgIds = new Set();
+      this.joined = false;
+      this.pollTimer = null;
+      this.syncInFlight = false;
+      this.pendingSyncImmediate = false;
+
+      // ローカル同期ペイロード状態
+      this.localFinished = false;
+      this.localAlive = true;
+      this.localTargetCleared = false;
+      this.localReason = '';
+      this.pendingOutgoingAttacks = []; // [{ attackId, prefIndex }]
+      this.lastAttackSeq = 0;
       this.seenAttackIds = new Set();
-      this.hostAnnounceTimer = null;
-      this.guestDiscoverTimer = null;
-      this.finishResendTimer = null;
-      this.scoreSyncTimer = null;
-      this.myFinishPayload = null;
-      this.lastSentScore = -1;
+      this.savedMatchIds = new Set();
+    }
+
+    setApiUrl(url) {
+      this.apiUrl = String(url || '').trim();
     }
 
     setPlayerName(name) {
@@ -65,738 +71,187 @@
     }
 
     getRuleLabel(rule) {
-      return RULE_LABELS[rule || this.rule] || '🗾 オリジナル';
+      return RULE_LABELS[rule || this.rule] || '🎯 ミラー50球';
     }
 
-    // ==================== 接続・役割開始 ====================
+    // ==================== GAS POST 共通 ====================
 
-    startAsHost(name) {
-      this.disconnect(false);
+    async _post(payload) {
+      if (!this.apiUrl) {
+        this._setConnState('error', 'API未設定');
+        return { ok: false, error: 'RANKING_API_URL が未設定です' };
+      }
+      try {
+        const res = await fetch(this.apiUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+          body: JSON.stringify(payload)
+        });
+        const json = await res.json();
+        if (json && json.ok) {
+          this._setConnState('connected', 'GAS高速接続');
+        }
+        return json || { ok: false, error: '空のレスポンス' };
+      } catch (err) {
+        this._setConnState('error', '通信リトライ中…');
+        return { ok: false, error: String(err) };
+      }
+    }
+
+    // ==================== 役割開始（ホスト／参加者） ====================
+
+    async startAsHost(name) {
+      this._stopPolling();
       this.setPlayerName(name);
       this.role = 'host';
-      this.roomId = makeUid('room');
-      this.hostId = this.playerId;
       this.phase = 'lobby';
-      this.matchId = null;
+      this.joined = false;
+      this.roomId = null;
+      this.hostId = this.playerId;
+      this.matchId = '';
       this.finalResults = null;
-      this.myFinishPayload = null;
-      this.players = [
-        {
-          id: this.playerId,
-          name: this.playerName,
-          isHost: true,
-          score: 0,
-          alive: true,
-          finished: false,
-          finishedAt: 0,
-          reason: ''
-        }
-      ];
+      this._resetLocalMatchFlags();
 
-      this._connectSSE();
-      this._emitLobbyUpdate('ホストとして部屋を作成しました。参加者を待っています…');
+      this._setConnState('connecting', '部屋を作成中…');
+      this._emitLobbyUpdate('サーバーに新しい部屋を作成しています…');
+
+      const res = await this._post({
+        type: 'vs_create',
+        playerId: this.playerId,
+        name: this.playerName,
+        rule: this.rule
+      });
+
+      if (this.phase !== 'lobby' || this.role !== 'host') return;
+
+      if (res && res.ok && res.room) {
+        this.joined = true;
+        this._applyRoomState(res.room, '部屋を作成しました！参加者を待っています…');
+        this._startPolling();
+      } else {
+        this._setConnState('error', '作成失敗');
+        this._emitLobbyUpdate('部屋の作成に失敗しました。「通信リセット」をお試しください。');
+      }
     }
 
-    startAsGuest(name) {
-      this.disconnect(false);
+    async startAsGuest(name) {
+      this._stopPolling();
       this.setPlayerName(name);
       this.role = 'guest'; // 参加者は絶対に自動ホスト昇格しない
+      this.phase = 'lobby';
+      this.joined = false;
       this.roomId = null;
       this.hostId = null;
-      this.phase = 'lobby';
-      this.matchId = null;
-      this.finalResults = null;
-      this.myFinishPayload = null;
       this.players = [];
+      this.matchId = '';
+      this.finalResults = null;
+      this._resetLocalMatchFlags();
 
-      this._connectSSE();
-      this._emitLobbyUpdate('ホストの部屋を探しています…（ホストが「部屋をつくる」を押すと自動で接続します）');
+      this._setConnState('connecting', '部屋を検索中…');
+      this._emitLobbyUpdate('ホストの部屋を探しています…（ホストが部屋を作ると自動で参加します）');
+
+      await this._tryGuestJoin();
+      if (this.phase === 'lobby' && this.role === 'guest') {
+        this._startPolling();
+      }
     }
 
-    resetConnection() {
+    async _tryGuestJoin() {
+      if (this.role !== 'guest' || this.phase !== 'lobby') return;
+      const res = await this._post({
+        type: 'vs_join',
+        playerId: this.playerId,
+        name: this.playerName,
+        lastAttackSeq: 0
+      });
+      if (this.role !== 'guest' || this.phase !== 'lobby') return;
+
+      if (res && res.ok && res.room) {
+        this.joined = true;
+        this._applyRoomState(res.room, '参加完了！ホストがゲームを開始するのを待っています…');
+      } else if (res && res.code === 'NO_ROOM') {
+        this.joined = false;
+        this.roomId = null;
+        this.players = [];
+        this._setConnState('connecting', 'ホスト待機中');
+        this._emitLobbyUpdate('ホストの部屋を待っています…（ホストが「部屋をつくる」を押すと参加できます）');
+      } else if (res && res.code === 'ROOM_FULL') {
+        this.joined = false;
+        this._emitLobbyUpdate('満員（4/4）のため入室できませんでした。');
+      } else if (res && res.code === 'IN_PROGRESS') {
+        this.joined = false;
+        this._emitLobbyUpdate('現在対戦が進行中です。終了後に自動で参加できます…');
+      }
+    }
+
+    async setRule(rule) {
+      if (this.role !== 'host' || this.phase !== 'lobby') return;
+      if (!RULE_LABELS[rule]) return;
+      this.rule = rule;
+      this._emitLobbyUpdate('ルールを変更しています…');
+      const res = await this._post({
+        type: 'vs_rule',
+        playerId: this.playerId,
+        rule: rule
+      });
+      if (res && res.ok && res.room && this.phase === 'lobby') {
+        this._applyRoomState(res.room, 'ルールを「' + RULE_LABELS[rule] + '」に変更しました');
+      }
+    }
+
+    async startMatchAsHost() {
+      if (this.role !== 'host' || this.phase !== 'lobby') return false;
+      if (this.players.length < 2 || this.players.length > MAX_PLAYERS) return false;
+
+      this._emitLobbyUpdate('ゲームを開始しています…');
+      const res = await this._post({
+        type: 'vs_start',
+        playerId: this.playerId
+      });
+      if (res && res.ok && res.room) {
+        this._applyRoomState(res.room, '');
+        return true;
+      }
+      this._emitLobbyUpdate('開始できませんでした。参加人数を確認してください。');
+      return false;
+    }
+
+    async resetConnection() {
       const currentRole = this.role;
       const currentName = this.playerName;
-      const currentRule = this.rule;
+      this._stopPolling();
+      this._setConnState('connecting', 'リセット中…');
+      await this._post({ type: 'vs_reset', playerId: this.playerId });
+
       if (currentRole === 'host') {
-        this.rule = currentRule;
-        this.startAsHost(currentName);
+        await this.startAsHost(currentName);
       } else if (currentRole === 'guest') {
-        this.startAsGuest(currentName);
+        await this.startAsGuest(currentName);
       }
     }
 
     disconnect(notifyLeave) {
-      if (notifyLeave && this.phase === 'lobby' && this.roomId) {
-        if (this.role === 'host') {
-          this._publish({ type: 'HOST_CLOSED', roomId: this.roomId });
-        } else if (this.role === 'guest') {
-          this._publish({ type: 'LEAVE_LOBBY', roomId: this.roomId, playerId: this.playerId });
-        }
-      }
+      const shouldNotify = notifyLeave && this.phase === 'lobby' && this.joined && this.apiUrl;
+      const pid = this.playerId;
 
-      this._clearTimers();
-      if (this.eventSource) {
-        try { this.eventSource.close(); } catch (_) {}
-        this.eventSource = null;
-      }
-      this.connected = false;
+      this._stopPolling();
       this.phase = 'idle';
       this.role = null;
+      this.joined = false;
       this.roomId = null;
       this.hostId = null;
-      this.matchId = null;
+      this.matchId = '';
       this.players = [];
-      this.myFinishPayload = null;
       this.finalResults = null;
-    }
-
-    _clearTimers() {
-      if (this.hostAnnounceTimer) { clearInterval(this.hostAnnounceTimer); this.hostAnnounceTimer = null; }
-      if (this.guestDiscoverTimer) { clearInterval(this.guestDiscoverTimer); this.guestDiscoverTimer = null; }
-      if (this.finishResendTimer) { clearInterval(this.finishResendTimer); this.finishResendTimer = null; }
-      if (this.scoreSyncTimer) { clearInterval(this.scoreSyncTimer); this.scoreSyncTimer = null; }
-    }
-
-    _connectSSE() {
-      if (this.eventSource) {
-        try { this.eventSource.close(); } catch (_) {}
-        this.eventSource = null;
-      }
-      this._setConnState('connecting', '接続中…');
-
-      try {
-        // since 指定なし：過去ログを拾わない
-        const es = new EventSource(NTFY_SSE_URL);
-        this.eventSource = es;
-
-        es.onopen = () => {
-          this.connected = true;
-          this._setConnState('connected', 'オンライン');
-          this._onSSEOpened();
-        };
-
-        es.onmessage = (evt) => {
-          this._handleRawSSE(evt.data);
-        };
-
-        es.onerror = () => {
-          this.connected = false;
-          this._setConnState('error', '再接続中…');
-        };
-      } catch (err) {
-        this._setConnState('error', '接続エラー');
-      }
-    }
-
-    _onSSEOpened() {
-      if (this.phase !== 'lobby') return;
-
-      if (this.role === 'host') {
-        this._broadcastLobbyState();
-        if (this.hostAnnounceTimer) clearInterval(this.hostAnnounceTimer);
-        this.hostAnnounceTimer = setInterval(() => {
-          if (this.role === 'host' && this.phase === 'lobby') {
-            this._broadcastLobbyState();
-          }
-        }, 4500);
-      } else if (this.role === 'guest') {
-        this._sendGuestDiscover();
-        if (this.guestDiscoverTimer) clearInterval(this.guestDiscoverTimer);
-        this.guestDiscoverTimer = setInterval(() => {
-          if (this.role === 'guest' && this.phase === 'lobby' && !this.roomId) {
-            this._sendGuestDiscover();
-          }
-        }, 3500);
-      }
-    }
-
-    _sendGuestDiscover() {
-      this._publish({
-        type: 'GUEST_DISCOVER',
-        playerId: this.playerId,
-        name: this.playerName
-      });
-    }
-
-    // ==================== 送信・受信 ====================
-
-    _publish(data) {
-      const payload = Object.assign(
-        {
-          v: 1,
-          msgId: makeUid('m'),
-          senderId: this.playerId,
-          senderName: this.playerName,
-          ts: Date.now()
-        },
-        data
-      );
-      this.seenMsgIds.add(payload.msgId);
-      if (this.seenMsgIds.size > 400) {
-        const first = this.seenMsgIds.values().next().value;
-        this.seenMsgIds.delete(first);
-      }
-
-      return fetch(NTFY_BASE, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-        body: JSON.stringify(payload)
-      }).catch(() => {});
-    }
-
-    _handleRawSSE(raw) {
-      if (!raw) return;
-      let envelope;
-      try {
-        envelope = JSON.parse(raw);
-      } catch (_) {
-        return;
-      }
-      if (!envelope || envelope.event !== 'message' || !envelope.message) return;
-
-      let msg;
-      try {
-        msg = JSON.parse(envelope.message);
-      } catch (_) {
-        return;
-      }
-      if (!msg || msg.v !== 1 || !msg.type) return;
-      if (msg.msgId && this.seenMsgIds.has(msg.msgId)) return;
-      if (msg.msgId) this.seenMsgIds.add(msg.msgId);
-      if (msg.senderId === this.playerId) return;
-
-      this._routeMessage(msg);
-    }
-
-    _routeMessage(msg) {
-      switch (msg.type) {
-        case 'GUEST_DISCOVER':
-          if (this.role === 'host' && this.phase === 'lobby') {
-            this._broadcastLobbyState();
-          }
-          break;
-
-        case 'LOBBY_STATE':
-          this._onLobbyState(msg);
-          break;
-
-        case 'JOIN_REQ':
-          this._onJoinReq(msg);
-          break;
-
-        case 'LEAVE_LOBBY':
-          this._onLeaveLobby(msg);
-          break;
-
-        case 'HOST_CLOSED':
-          this._onHostClosed(msg);
-          break;
-
-        case 'GAME_START':
-          this._onGameStart(msg);
-          break;
-
-        case 'SCORE_UPDATE':
-          this._onScoreUpdate(msg);
-          break;
-
-        case 'ATTACK_SEND':
-          this._onAttackSend(msg);
-          break;
-
-        case 'PLAYER_FINISH':
-          this._onPlayerFinish(msg);
-          break;
-
-        case 'REQ_RESULT':
-          this._onReqResult(msg);
-          break;
-
-        case 'FORCE_FINISH':
-          this._onForceFinish(msg);
-          break;
-
-        case 'MATCH_RESULT':
-          this._onMatchResult(msg);
-          break;
-      }
-    }
-
-    // ==================== ロビー処理 ====================
-
-    setRule(rule) {
-      if (this.role !== 'host' || this.phase !== 'lobby') return;
-      if (!RULE_LABELS[rule]) return;
-      this.rule = rule;
-      this._broadcastLobbyState();
-      this._emitLobbyUpdate('ルールを「' + RULE_LABELS[rule] + '」に変更しました');
-    }
-
-    _broadcastLobbyState() {
-      if (this.role !== 'host' || this.phase !== 'lobby') return;
-      this._publish({
-        type: 'LOBBY_STATE',
-        roomId: this.roomId,
-        hostId: this.playerId,
-        rule: this.rule,
-        players: this.players.map((p) => ({
-          id: p.id,
-          name: p.name,
-          isHost: !!p.isHost
-        }))
-      });
-    }
-
-    _onLobbyState(msg) {
-      // 参加者は絶対にホストに昇格しない。自分が guest のときだけホストのロビー状態を受理
-      if (this.role !== 'guest' || this.phase !== 'lobby') return;
-      if (!msg.roomId || !msg.hostId || !Array.isArray(msg.players)) return;
-
-      // まだ部屋未参加なら最初に見つけたホスト部屋へ参加リクエスト
-      if (!this.roomId) {
-        this.roomId = msg.roomId;
-        this.hostId = msg.hostId;
-        this.rule = msg.rule || 'original';
-        this.players = msg.players.map((p) => this._normalizePlayer(p));
-        this._publish({
-          type: 'JOIN_REQ',
-          roomId: this.roomId,
-          playerId: this.playerId,
-          name: this.playerName
-        });
-        this._emitLobbyUpdate('ホストの部屋を発見！参加リクエストを送信しました…');
-        return;
-      }
-
-      if (msg.roomId !== this.roomId) return;
-
-      this.rule = msg.rule || this.rule;
-      this.players = msg.players.map((p) => this._normalizePlayer(p));
-      const amInRoom = this.players.some((p) => p.id === this.playerId);
-
-      if (!amInRoom) {
-        if (this.players.length < MAX_PLAYERS) {
-          this._publish({
-            type: 'JOIN_REQ',
-            roomId: this.roomId,
-            playerId: this.playerId,
-            name: this.playerName
-          });
-          this._emitLobbyUpdate('参加を確認中…');
-        } else {
-          this._emitLobbyUpdate('満員（4/4）のため入室できませんでした。別の部屋を待つか通信リセットしてください。');
-        }
-      } else {
-        this._emitLobbyUpdate('参加完了！ホストがゲームを開始するのを待っています…');
-      }
-    }
-
-    _onJoinReq(msg) {
-      if (this.role !== 'host' || this.phase !== 'lobby') return;
-      if (msg.roomId !== this.roomId || !msg.playerId) return;
-
-      const existing = this.players.find((p) => p.id === msg.playerId);
-      if (existing) {
-        existing.name = String(msg.name || 'ななし').slice(0, 12);
-      } else {
-        if (this.players.length >= MAX_PLAYERS) {
-          this._broadcastLobbyState();
-          return;
-        }
-        this.players.push(this._normalizePlayer({
-          id: msg.playerId,
-          name: String(msg.name || 'ななし').slice(0, 12),
-          isHost: false
-        }));
-      }
-
-      this._broadcastLobbyState();
-      const count = this.players.length;
-      const status = count >= 2
-        ? count + '人が集まりました！「ゲーム開始」を押せます'
-        : 'あと1人以上の参加を待っています…';
-      this._emitLobbyUpdate(status);
-    }
-
-    _onLeaveLobby(msg) {
-      if (this.role !== 'host' || this.phase !== 'lobby') return;
-      if (msg.roomId !== this.roomId) return;
-      this.players = this.players.filter((p) => p.id !== msg.playerId || p.isHost);
-      this._broadcastLobbyState();
-      this._emitLobbyUpdate('参加者が退出しました');
-    }
-
-    _onHostClosed(msg) {
-      if (this.role !== 'guest' || this.phase !== 'lobby') return;
-      if (msg.roomId !== this.roomId) return;
-      // ホストが閉じても参加者は絶対にホストに昇格しない
-      this.roomId = null;
-      this.hostId = null;
-      this.players = [];
-      this._emitLobbyUpdate('ホストが部屋を閉じました。新しいホストの部屋を待機しています…');
-    }
-
-    // ==================== ゲーム開始・プレイ中同期 ====================
-
-    startMatchAsHost() {
-      if (this.role !== 'host' || this.phase !== 'lobby') return false;
-      if (this.players.length < 2 || this.players.length > MAX_PLAYERS) return false;
-
-      const matchId = makeUid('match');
-      const startAt = Date.now() + 300;
-      const roster = this.players.map((p) => this._normalizePlayer({
-        id: p.id,
-        name: p.name,
-        isHost: !!p.isHost
-      }));
-
-      this._publish({
-        type: 'GAME_START',
-        roomId: this.roomId,
-        matchId: matchId,
-        rule: this.rule,
-        startAt: startAt,
-        players: roster.map((p) => ({ id: p.id, name: p.name, isHost: p.isHost }))
-      });
-
-      this._enterPlaying(matchId, this.rule, startAt, roster);
-      return true;
-    }
-
-    _onGameStart(msg) {
-      if (this.role !== 'guest' || this.phase !== 'lobby') return;
-      if (msg.roomId !== this.roomId || !msg.matchId || !Array.isArray(msg.players)) return;
-      const amIncluded = msg.players.some((p) => p.id === this.playerId);
-      if (!amIncluded) return;
-
-      const roster = msg.players.map((p) => this._normalizePlayer(p));
-      this._enterPlaying(msg.matchId, msg.rule || 'original', msg.startAt || Date.now(), roster);
-    }
-
-    _enterPlaying(matchId, rule, startAt, roster) {
-      if (this.hostAnnounceTimer) { clearInterval(this.hostAnnounceTimer); this.hostAnnounceTimer = null; }
-      if (this.guestDiscoverTimer) { clearInterval(this.guestDiscoverTimer); this.guestDiscoverTimer = null; }
-      if (this.finishResendTimer) { clearInterval(this.finishResendTimer); this.finishResendTimer = null; }
-
-      this.phase = 'playing';
-      this.matchId = matchId;
-      this.rule = rule;
-      this.matchStartAt = startAt;
-      this.players = roster;
-      this.finalResults = null;
-      this.myFinishPayload = null;
-      this.seenAttackIds.clear();
-      this.lastSentScore = -1;
-
-      if (this.scoreSyncTimer) clearInterval(this.scoreSyncTimer);
-      this.scoreSyncTimer = setInterval(() => {
-        if (this.phase === 'playing' && this.cb.getMyLiveScore) {
-          this.sendScoreUpdate(this.cb.getMyLiveScore());
-        }
-      }, 1500);
-
-      if (this.cb.onMatchStart) {
-        this.cb.onMatchStart({
-          matchId: this.matchId,
-          rule: this.rule,
-          startAt: this.matchStartAt,
-          players: this.players,
-          myId: this.playerId,
-          role: this.role
-        });
-      }
-    }
-
-    sendScoreUpdate(score) {
-      if (this.phase !== 'playing' || !this.matchId) return;
-      const s = Math.max(0, Math.floor(Number(score) || 0));
-      const me = this.players.find((p) => p.id === this.playerId);
-      if (me) me.score = s;
-      if (s === this.lastSentScore) return;
-      this.lastSentScore = s;
-
-      this._publish({
-        type: 'SCORE_UPDATE',
-        matchId: this.matchId,
-        playerId: this.playerId,
-        score: s,
-        alive: true
-      });
-      if (this.cb.onPlayersUpdated) this.cb.onPlayersUpdated(this.players, this.playerId);
-    }
-
-    _onScoreUpdate(msg) {
-      if (!this.matchId || msg.matchId !== this.matchId) return;
-      const p = this.players.find((x) => x.id === msg.playerId);
-      if (!p || p.finished) return;
-      p.score = Math.max(0, Math.floor(Number(msg.score) || 0));
-      if (this.cb.onPlayersUpdated) this.cb.onPlayersUpdated(this.players, this.playerId);
-    }
-
-    // ==================== アタック送信・受信 ====================
-
-    sendAttack(prefIndex) {
-      if (this.phase !== 'playing' || this.rule !== 'attack' || !this.matchId) return;
-      const attackId = makeUid('atk');
-      this.seenAttackIds.add(attackId);
-      this._publish({
-        type: 'ATTACK_SEND',
-        matchId: this.matchId,
-        attackId: attackId,
-        fromId: this.playerId,
-        fromName: this.playerName,
-        prefIndex: prefIndex
-      });
-    }
-
-    _onAttackSend(msg) {
-      if (this.phase !== 'playing' || this.rule !== 'attack' || msg.matchId !== this.matchId) return;
-      if (msg.fromId === this.playerId) return;
-      if (msg.attackId && this.seenAttackIds.has(msg.attackId)) return;
-      if (msg.attackId) this.seenAttackIds.add(msg.attackId);
-
-      const idx = Math.max(0, Math.min(10, Math.floor(Number(msg.prefIndex) || 0)));
-      if (this.cb.onAttackReceived) {
-        this.cb.onAttackReceived({
-          fromId: msg.fromId,
-          fromName: msg.fromName || '相手',
-          prefIndex: idx
-        });
-      }
-    }
-
-    // ==================== 終了・フリーズ防止リザルト確定 ====================
-
-    reportLocalFinish(score, reason) {
-      if ((this.phase !== 'playing' && this.phase !== 'waiting') || !this.matchId) return;
-      if (this.scoreSyncTimer) { clearInterval(this.scoreSyncTimer); this.scoreSyncTimer = null; }
-
-      const finalScore = Math.max(0, Math.floor(Number(score) || 0));
-      const now = Date.now();
-      const me = this.players.find((p) => p.id === this.playerId);
-      if (me && !me.finished) {
-        me.score = finalScore;
-        me.finished = true;
-        me.alive = (reason === 'survivor');
-        me.finishedAt = now;
-        me.reason = reason || 'gameover';
-      }
-
-      this.phase = 'waiting';
-      this.myFinishPayload = {
-        type: 'PLAYER_FINISH',
-        matchId: this.matchId,
-        playerId: this.playerId,
-        name: this.playerName,
-        score: me ? me.score : finalScore,
-        alive: me ? me.alive : false,
-        finishedAt: me ? me.finishedAt : now,
-        reason: me ? me.reason : (reason || 'gameover')
-      };
-
-      // 即時送信＋MATCH_RESULT受信まで3秒ごとに再送（フリーズ完全防止）
-      this._publish(this.myFinishPayload);
-      if (this.finishResendTimer) clearInterval(this.finishResendTimer);
-      this.finishResendTimer = setInterval(() => {
-        if (this.phase === 'waiting' && this.myFinishPayload && !this.finalResults) {
-          this._publish(this.myFinishPayload);
-        }
-      }, FINISH_RESEND_MS);
-
-      if (this.cb.onWaitingUpdate) {
-        this.cb.onWaitingUpdate(this.players, this.playerId);
-      }
-
-      if (this.role === 'host') {
-        this._checkHostFinishConditions();
-      }
-    }
-
-    recheckResult() {
-      if (!this.matchId) return;
-      if (this.myFinishPayload) {
-        this._publish(this.myFinishPayload);
-      }
-      this._publish({
-        type: 'REQ_RESULT',
-        matchId: this.matchId,
-        playerId: this.playerId
-      });
-      if (this.role === 'host') {
-        if (this.finalResults) {
-          this._broadcastMatchResult();
-        } else {
-          this._checkHostFinishConditions();
-        }
-      }
-    }
-
-    _onPlayerFinish(msg) {
-      if (!this.matchId || msg.matchId !== this.matchId) return;
-      const p = this.players.find((x) => x.id === msg.playerId);
-      if (p) {
-        if (!p.finished) {
-          p.score = Math.max(0, Math.floor(Number(msg.score) || 0));
-          p.finished = true;
-          p.alive = !!msg.alive;
-          p.finishedAt = Number(msg.finishedAt) || Date.now();
-          p.reason = msg.reason || 'gameover';
-        } else if (Number(msg.score) > p.score) {
-          p.score = Math.floor(Number(msg.score));
-        }
-      }
-
-      if (this.cb.onPlayersUpdated) this.cb.onPlayersUpdated(this.players, this.playerId);
-      if (this.phase === 'waiting' && this.cb.onWaitingUpdate) {
-        this.cb.onWaitingUpdate(this.players, this.playerId);
-      }
-
-      if (this.role === 'host') {
-        if (this.finalResults) {
-          this._broadcastMatchResult();
-        } else {
-          this._checkHostFinishConditions();
-        }
-      }
-    }
-
-    _onReqResult(msg) {
-      if (!this.matchId || msg.matchId !== this.matchId) return;
-      if (this.role === 'host') {
-        if (this.finalResults) {
-          this._broadcastMatchResult();
-        } else {
-          this._checkHostFinishConditions();
-        }
-      }
-    }
-
-    _checkHostFinishConditions() {
-      if (this.role !== 'host' || !this.matchId || this.finalResults) return;
-
-      // アタック（生き残り戦）：残り生存者が1人になったらそのプレイヤーの勝利確定！
-      if (this.rule === 'attack') {
-        const unfinished = this.players.filter((p) => !p.finished);
-        if (unfinished.length === 1) {
-          const survivor = unfinished[0];
-          if (survivor.id === this.playerId) {
-            const liveScore = this.cb.getMyLiveScore ? this.cb.getMyLiveScore() : survivor.score;
-            if (this.cb.onForceWin) this.cb.onForceWin(liveScore);
-            return;
-          } else {
-            this._publish({
-              type: 'FORCE_FINISH',
-              matchId: this.matchId,
-              winnerId: survivor.id
-            });
-            // 念のため少し待って応答がなくても最終スコアで確定させる保険
-            setTimeout(() => {
-              if (this.role === 'host' && !this.finalResults && this.matchId) {
-                const s = this.players.find((x) => x.id === survivor.id);
-                if (s && !s.finished) {
-                  s.finished = true;
-                  s.alive = true;
-                  s.reason = 'survivor';
-                  s.finishedAt = Date.now() + 1000;
-                  this._finalizeAndBroadcastResult();
-                }
-              }
-            }, 3500);
-            return;
-          }
-        }
-      }
-
-      const allFinished = this.players.length > 0 && this.players.every((p) => p.finished);
-      if (allFinished) {
-        this._finalizeAndBroadcastResult();
-      }
-    }
-
-    _onForceFinish(msg) {
-      if (this.phase !== 'playing' || msg.matchId !== this.matchId) return;
-      if (msg.winnerId === this.playerId && this.cb.onForceWin) {
-        const liveScore = this.cb.getMyLiveScore ? this.cb.getMyLiveScore() : 0;
-        this.cb.onForceWin(liveScore);
-      }
-    }
-
-    _finalizeAndBroadcastResult() {
-      if (this.role !== 'host' || this.finalResults) return;
-
-      const sorted = this.players.slice().sort((a, b) => {
-        if (this.rule === 'attack') {
-          // 生存者最優先 → 生き残り時間が長い順 → スコア順
-          if (!!a.alive !== !!b.alive) return a.alive ? -1 : 1;
-          if (a.finishedAt !== b.finishedAt) return b.finishedAt - a.finishedAt;
-        }
-        if (b.score !== a.score) return b.score - a.score;
-        return a.name.localeCompare(b.name, 'ja');
-      });
-
-      const results = sorted.map((p, idx) => ({
-        rank: idx + 1,
-        playerId: p.id,
-        name: p.name,
-        score: Math.max(0, Math.floor(p.score || 0)),
-        alive: !!p.alive,
-        reason: p.reason || 'gameover'
-      }));
-
-      this.finalResults = {
-        matchId: this.matchId,
-        rule: this.rule,
-        finishedAt: Date.now(),
-        results: results
-      };
-
-      this._broadcastMatchResult();
-      // 通信揺らぎ対策として1.5秒後に1回追送
-      setTimeout(() => {
-        if (this.finalResults && this.finalResults.matchId === this.matchId) {
-          this._broadcastMatchResult();
-        }
-      }, 1500);
-
-      this._applyFinalResult(this.finalResults);
-    }
-
-    _broadcastMatchResult() {
-      if (!this.finalResults) return;
-      this._publish({
-        type: 'MATCH_RESULT',
-        matchId: this.finalResults.matchId,
-        rule: this.finalResults.rule,
-        finishedAt: this.finalResults.finishedAt,
-        results: this.finalResults.results
-      });
-    }
-
-    _onMatchResult(msg) {
-      if (!this.matchId || msg.matchId !== this.matchId || !Array.isArray(msg.results)) return;
-      if (this.finalResults && this.finalResults.matchId === msg.matchId) return;
-
-      this.finalResults = {
-        matchId: msg.matchId,
-        rule: msg.rule || this.rule,
-        finishedAt: msg.finishedAt || Date.now(),
-        results: msg.results
-      };
-      this._applyFinalResult(this.finalResults);
-    }
-
-    _applyFinalResult(resultObj) {
-      if (this.finishResendTimer) { clearInterval(this.finishResendTimer); this.finishResendTimer = null; }
-      if (this.scoreSyncTimer) { clearInterval(this.scoreSyncTimer); this.scoreSyncTimer = null; }
-      this.phase = 'result';
-
-      const shouldSave = !this.resultSavedMatchIds.has(resultObj.matchId);
-      if (shouldSave) {
-        this.resultSavedMatchIds.add(resultObj.matchId);
-      }
-
-      if (this.cb.onMatchResult) {
-        this.cb.onMatchResult(resultObj, this.playerId, shouldSave);
+      this._resetLocalMatchFlags();
+
+      if (shouldNotify) {
+        fetch(this.apiUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+          body: JSON.stringify({ type: 'vs_leave', playerId: pid }),
+          keepalive: true
+        }).catch(() => {});
       }
     }
 
@@ -808,19 +263,250 @@
       }
     }
 
-    // ==================== ヘルパー ====================
+    // ==================== ポーリング＆同期（vs_sync） ====================
 
-    _normalizePlayer(p) {
-      return {
-        id: p.id,
-        name: String(p.name || 'ななし').slice(0, 12),
-        isHost: !!p.isHost,
-        score: Math.max(0, Math.floor(Number(p.score) || 0)),
-        alive: p.alive !== undefined ? !!p.alive : true,
-        finished: !!p.finished,
-        finishedAt: Number(p.finishedAt) || 0,
-        reason: p.reason || ''
+    _startPolling() {
+      this._stopPolling();
+      this.pollTimer = setInterval(() => {
+        this._tickPoll();
+      }, POLL_INTERVAL_MS);
+    }
+
+    _stopPolling() {
+      if (this.pollTimer) {
+        clearInterval(this.pollTimer);
+        this.pollTimer = null;
+      }
+    }
+
+    async _tickPoll() {
+      if (this.phase === 'idle' || this.phase === 'result') return;
+      if (this.syncInFlight) return;
+      this.syncInFlight = true;
+
+      try {
+        if (this.phase === 'lobby' && this.role === 'guest' && !this.joined) {
+          await this._tryGuestJoin();
+          return;
+        }
+        await this._sendVsSync();
+      } finally {
+        this.syncInFlight = false;
+        if (this.pendingSyncImmediate && (this.phase === 'playing' || this.phase === 'waiting')) {
+          this.pendingSyncImmediate = false;
+          this._tickPoll();
+        }
+      }
+    }
+
+    triggerImmediateSync() {
+      if (this.phase !== 'playing' && this.phase !== 'waiting') return;
+      if (this.syncInFlight) {
+        this.pendingSyncImmediate = true;
+        return;
+      }
+      this._tickPoll();
+    }
+
+    async _sendVsSync() {
+      const live = this.cb.getMyLiveState ? this.cb.getMyLiveState() : {};
+      const outBatch = this.pendingOutgoingAttacks.slice();
+
+      const payload = {
+        type: 'vs_sync',
+        playerId: this.playerId,
+        name: this.playerName,
+        score: Math.max(0, Math.floor(Number(live.score) || 0)),
+        danger: Math.max(0, Math.min(1, Number(live.danger) || 0)),
+        dropsLeft: live.dropsLeft !== undefined ? live.dropsLeft : 50,
+        finished: this.localFinished,
+        alive: this.localAlive,
+        targetCleared: this.localTargetCleared,
+        reason: this.localReason,
+        outgoingAttacks: outBatch,
+        lastAttackSeq: this.lastAttackSeq
       };
+
+      const res = await this._post(payload);
+      if (this.phase === 'idle') return;
+
+      if (!res || !res.ok) {
+        if (res && res.code === 'NO_ROOM' && this.phase === 'lobby' && this.role === 'guest') {
+          this.joined = false;
+          this.roomId = null;
+          this.players = [];
+          this._emitLobbyUpdate('ホストが部屋を閉じました。新しい部屋を待機しています…');
+        }
+        return;
+      }
+
+      // 送信成功したアタックをキューから除去
+      if (outBatch.length > 0) {
+        const sentIds = new Set(outBatch.map((a) => a.attackId));
+        this.pendingOutgoingAttacks = this.pendingOutgoingAttacks.filter((a) => !sentIds.has(a.attackId));
+      }
+
+      if (res.room) {
+        this._applyRoomState(res.room, '');
+      }
+    }
+
+    // ==================== プレイ中アクション（攻撃・終了・目標達成） ====================
+
+    queueOutgoingAttack(prefIndex) {
+      if (this.phase !== 'playing' || this.rule !== 'attack') return;
+      this.pendingOutgoingAttacks.push({
+        attackId: makeUid('atk'),
+        prefIndex: Math.max(0, Math.min(10, Math.floor(Number(prefIndex) || 0)))
+      });
+      this.triggerImmediateSync();
+    }
+
+    reportTargetCleared(score) {
+      if (this.phase !== 'playing' && this.phase !== 'waiting') return;
+      this.localTargetCleared = true;
+      this.localFinished = true;
+      this.localAlive = true;
+      this.localReason = 'iwate_clear';
+      this.phase = 'waiting';
+      if (this.cb.onWaitingUpdate) {
+        this.cb.onWaitingUpdate(this.players, this.playerId);
+      }
+      this.triggerImmediateSync();
+    }
+
+    reportLocalFinish(score, reason) {
+      if (this.phase !== 'playing' && this.phase !== 'waiting') return;
+      this.localFinished = true;
+      this.localAlive = (reason === 'survivor' || reason === 'iwate_clear');
+      this.localReason = reason || 'gameover';
+      this.phase = 'waiting';
+      if (this.cb.onWaitingUpdate) {
+        this.cb.onWaitingUpdate(this.players, this.playerId);
+      }
+      this.triggerImmediateSync();
+    }
+
+    recheckResult() {
+      this.triggerImmediateSync();
+    }
+
+    // ==================== サーバー状態反映 ====================
+
+    _applyRoomState(room, customStatusMsg) {
+      this.roomId = room.roomId || this.roomId;
+      this.hostId = room.hostId || this.hostId;
+      this.rule = room.rule || this.rule;
+      this.players = Array.isArray(room.players) ? room.players : [];
+
+      if (room.latestAttackSeq && room.latestAttackSeq > this.lastAttackSeq) {
+        this.lastAttackSeq = room.latestAttackSeq;
+      }
+
+      // 受信アタック処理
+      if (this.phase === 'playing' && Array.isArray(room.incomingAttacks)) {
+        for (let i = 0; i < room.incomingAttacks.length; i++) {
+          const atk = room.incomingAttacks[i];
+          if (!atk || !atk.attackId || this.seenAttackIds.has(atk.attackId)) continue;
+          this.seenAttackIds.add(atk.attackId);
+          if (this.cb.onAttackReceived) {
+            this.cb.onAttackReceived({
+              fromId: atk.fromId,
+              fromName: atk.fromName || '相手',
+              prefIndex: Math.max(0, Math.min(10, Math.floor(Number(atk.prefIndex) || 0)))
+            });
+          }
+        }
+      }
+
+      // 状態遷移：lobby -> playing
+      if (this.phase === 'lobby' && room.status === 'playing' && room.matchId && room.matchId !== this.matchId) {
+        const amIn = this.players.some((p) => p.id === this.playerId);
+        if (amIn) {
+          this._enterPlaying(room);
+          return;
+        }
+      }
+
+      // 状態遷移：playing / waiting -> finished（サーバー即確定！）
+      if ((this.phase === 'playing' || this.phase === 'waiting') && room.status === 'finished' && Array.isArray(room.results) && room.results.length > 0) {
+        this._enterFinished(room);
+        return;
+      }
+
+      // 通常更新コールバック
+      if (this.phase === 'lobby') {
+        let msg = customStatusMsg;
+        if (!msg) {
+          if (this.role === 'host') {
+            msg = this.players.length >= 2
+              ? this.players.length + '人が揃いました！「ゲーム開始」を押せます'
+              : 'あと1人以上の参加を待っています…';
+          } else {
+            msg = '参加完了！ホストがゲームを開始するのを待っています…';
+          }
+        }
+        this._emitLobbyUpdate(msg);
+      } else if (this.phase === 'playing') {
+        if (this.cb.onPlayersUpdated) this.cb.onPlayersUpdated(this.players, this.playerId);
+      } else if (this.phase === 'waiting') {
+        if (this.cb.onPlayersUpdated) this.cb.onPlayersUpdated(this.players, this.playerId);
+        if (this.cb.onWaitingUpdate) this.cb.onWaitingUpdate(this.players, this.playerId);
+      }
+    }
+
+    _enterPlaying(room) {
+      this.phase = 'playing';
+      this.matchId = room.matchId;
+      this.seed = Number(room.seed) || 12345;
+      this.startAt = Number(room.startAt) || Date.now();
+      this.rule = room.rule || 'mirror50';
+      this.finalResults = null;
+      this._resetLocalMatchFlags();
+
+      this._startPolling();
+
+      if (this.cb.onMatchStart) {
+        this.cb.onMatchStart({
+          matchId: this.matchId,
+          rule: this.rule,
+          seed: this.seed,
+          startAt: this.startAt,
+          players: this.players,
+          myId: this.playerId,
+          role: this.role
+        });
+      }
+    }
+
+    _enterFinished(room) {
+      this._stopPolling();
+      this.phase = 'result';
+      this.finalResults = {
+        matchId: room.matchId || this.matchId,
+        rule: room.rule || this.rule,
+        finishedAt: room.finishedAt || Date.now(),
+        results: room.results
+      };
+
+      const shouldSaveLocal = !this.savedMatchIds.has(this.finalResults.matchId);
+      if (shouldSaveLocal) {
+        this.savedMatchIds.add(this.finalResults.matchId);
+      }
+
+      if (this.cb.onMatchResult) {
+        this.cb.onMatchResult(this.finalResults, this.playerId, shouldSaveLocal);
+      }
+    }
+
+    _resetLocalMatchFlags() {
+      this.localFinished = false;
+      this.localAlive = true;
+      this.localTargetCleared = false;
+      this.localReason = '';
+      this.pendingOutgoingAttacks = [];
+      this.lastAttackSeq = 0;
+      this.seenAttackIds.clear();
     }
 
     _setConnState(status, label) {

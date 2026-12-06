@@ -8,10 +8,10 @@
   <meta name="apple-mobile-web-app-title" content="都道府県ゲーム">
   <meta name="theme-color" content="#f6efe0">
   <title>都道府県ゲーム</title>
-  <link rel="manifest" href="manifest.json?v=4">
+  <link rel="manifest" href="manifest.json?v=10">
   <link rel="icon" type="image/svg+xml" href="icon.svg">
   <link rel="apple-touch-icon" href="icon.svg">
-  <link rel="stylesheet" href="style.css?v=4">
+  <link rel="stylesheet" href="style.css?v=10">
 </head>
 <body>
   <div id="app">
@@ -19,7 +19,10 @@
     <section id="title-screen" class="screen active" aria-label="タイトル画面">
       <div class="title-card">
         <div class="title-top-row">
-          <div class="title-best-pill">BEST <span id="title-best-score">0</span></div>
+          <div class="title-best-group">
+            <div class="title-best-pill">BEST <span id="title-best-score">0</span></div>
+            <span class="version-badge" title="バージョン">v10</span>
+          </div>
           <div class="title-audio-btns">
             <button type="button" id="title-btn-se" class="icon-btn audio-btn" aria-label="効果音切替" title="効果音">
               <svg class="audio-svg" viewBox="0 0 24 24" aria-hidden="true">
@@ -118,13 +121,15 @@
       <!-- マルチ対戦用ステータスバー（対戦時のみ表示） -->
       <div id="multi-bar" class="hidden">
         <div class="multi-bar-top">
-          <div id="multi-rule-pill" class="multi-pill">オリジナル</div>
-          <div id="multi-timer-pill" class="multi-pill hidden">⏱️ 05:00</div>
+          <div id="multi-rule-pill" class="multi-pill">🎯 ミラー50球</div>
+          <div id="multi-mirror-pill" class="multi-pill hidden">残り 50/50 球</div>
+          <div id="multi-target-pill" class="multi-pill multi-pill-target hidden">目標：岩手県</div>
+          <div id="multi-timer-pill" class="multi-pill hidden">⏱️ 03:00</div>
           <div id="multi-attack-pill" class="multi-pill hidden">⚡ 0/5</div>
-          <div id="attack-stock-wrap" class="attack-stock hidden" aria-label="攻撃ストック">
-            <span class="stock-label">被弾</span>
+          <div id="attack-stock-wrap" class="attack-stock hidden" aria-label="アタック送信ストック">
             <span id="attack-slot-0" class="stock-slot">−</span>
             <span id="attack-slot-1" class="stock-slot">−</span>
+            <button type="button" id="btn-send-attack" class="send-attack-btn" disabled>🚀 送信</button>
           </div>
         </div>
         <!-- タイムリミット用 虹ゲージ -->
@@ -132,7 +137,7 @@
           <div class="rainbow-gauge-track">
             <div id="rainbow-gauge-fill" class="rainbow-gauge-fill"></div>
           </div>
-          <span id="rainbow-speed-tag" class="rainbow-speed-tag">×1.0</span>
+          <span id="rainbow-speed-tag" class="rainbow-speed-tag">5.0秒</span>
         </div>
         <!-- 対戦相手スコア一覧 -->
         <div id="opponents-strip" class="opponents-strip"></div>
@@ -172,6 +177,7 @@
 
         <div class="ranking-meta-row">
           <span id="ranking-source-badge" class="source-badge">ローカル保存</span>
+          <span id="ranking-total-badge" class="total-badge">全 0 件</span>
           <button type="button" id="btn-refresh-ranking" class="mini-btn">🔄 更新</button>
         </div>
 
@@ -233,17 +239,17 @@
         <div class="lobby-section">
           <div class="lobby-section-title">対戦ルール</div>
           <div id="rule-selector" class="rule-grid">
-            <button type="button" class="rule-card active" data-rule="original">
-              <span class="rule-name">🗾 オリジナル</span>
-              <span class="rule-desc">王道のスコア勝負</span>
+            <button type="button" class="rule-card active" data-rule="mirror50">
+              <span class="rule-name">🎯 ミラー50球</span>
+              <span class="rule-desc">同順50球・岩手一番乗り</span>
             </button>
             <button type="button" class="rule-card" data-rule="timelimit">
               <span class="rule-name">⏱️ タイムリミット</span>
-              <span class="rule-desc">5分・虹ゲージ加速</span>
+              <span class="rule-desc">3分間・4段階加速</span>
             </button>
             <button type="button" class="rule-card" data-rule="attack">
               <span class="rule-name">⚡ アタック</span>
-              <span class="rule-desc">5進化で送信・生存戦</span>
+              <span class="rule-desc">5進化ストック送信戦</span>
             </button>
           </div>
         </div>
@@ -308,10 +314,13 @@
         <h2 class="center-title">⏳ 結果を待っています…</h2>
         <p id="waiting-my-score" class="modal-desc center-text"></p>
         <div id="waiting-player-list" class="lobby-player-list"></div>
-        <p class="tiny-note">※終了信号は3秒ごとに自動再送されます</p>
-        <div class="lobby-sub-actions">
+        <p class="tiny-note">※サーバーが全員終了を検知すると自動でリザルトへ進みます</p>
+        <div class="confirm-actions">
           <button type="button" id="btn-waiting-recheck" class="sub-btn">🔄 結果を再確認</button>
-          <button type="button" id="btn-waiting-home" class="sub-btn">🏠 トップに戻る</button>
+          <div class="lobby-sub-actions">
+            <button type="button" id="btn-waiting-reset" class="sub-btn">🔄 通信リセット</button>
+            <button type="button" id="btn-waiting-home" class="sub-btn">🏠 トップに戻る</button>
+          </div>
         </div>
       </div>
     </div>
@@ -334,11 +343,11 @@
     </div>
   </div>
 
-  <script src="lib/matter.min.js?v=4"></script>
-  <script src="prefecture_shapes.js?v=4"></script>
-  <script src="prefectures.js?v=4"></script>
-  <script src="audio.js?v=4"></script>
-  <script src="multi.js?v=4"></script>
-  <script src="game.js?v=4"></script>
+  <script src="lib/matter.min.js?v=10"></script>
+  <script src="prefecture_shapes.js?v=10"></script>
+  <script src="prefectures.js?v=10"></script>
+  <script src="audio.js?v=10"></script>
+  <script src="multi.js?v=10"></script>
+  <script src="game.js?v=10"></script>
 </body>
 </html>

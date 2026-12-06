@@ -102,6 +102,23 @@ body {
   justify-content: space-between;
 }
 
+.title-best-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.version-badge {
+  font-size: 11px;
+  font-weight: 900;
+  color: #7b634b;
+  background: #f2e8d5;
+  border: 1px solid #dfd0b6;
+  padding: 3px 8px;
+  border-radius: 999px;
+  letter-spacing: 0.03em;
+}
+
 .title-best-pill {
   background: #fff3d2;
   border: 1.5px solid #ecc66e;
@@ -458,6 +475,35 @@ body {
   background: #ffe3e3;
   color: #c92a2a;
   animation: pulseSoft 0.8s infinite alternate;
+}
+
+.multi-pill-target {
+  background: #e5f7ee;
+  color: #186b49;
+}
+
+.send-attack-btn {
+  border: none;
+  border-radius: 8px;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 900;
+  color: #ffffff;
+  background: linear-gradient(180deg, #ff6c57 0%, #d93b27 100%);
+  cursor: pointer;
+  box-shadow: 0 2px 0 rgba(140, 20, 10, 0.25);
+}
+
+.send-attack-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.opp-chip.danger {
+  background: #ffe8e6;
+  border-color: #f06565;
+  animation: pulseSoft 0.7s infinite alternate;
 }
 
 .attack-stock {
@@ -839,12 +885,20 @@ body {
   gap: 6px;
 }
 
+.total-badge {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--ink-muted);
+  margin-right: auto;
+}
+
 /* iPhone実機縦スクロール確実動作設定 */
 .ranking-list {
   max-height: 52dvh;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   touch-action: pan-y;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 6px;
