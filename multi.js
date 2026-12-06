@@ -18,9 +18,13 @@
   const POLL_INTERVAL_MS = 1600;
 
   const RULE_LABELS = {
+    mirror100: '🎯 ミラー100球',
+    'ミラー100球': '🎯 ミラー100球',
     mirror50: '🎯 ミラー50球',
     timelimit: '⏱️ タイムリミット',
-    attack: '⚡ アタック'
+    'タイムリミット': '⏱️ タイムリミット',
+    attack: '⚡ アタック',
+    'アタック': '⚡ アタック'
   };
 
   function makeUid(prefix) {
@@ -38,7 +42,7 @@
 
       this.roomId = null;
       this.hostId = null;
-      this.rule = 'mirror50';
+      this.rule = 'mirror100';
       this.players = [];
       this.seed = 0;
       this.matchId = '';
@@ -71,7 +75,7 @@
     }
 
     getRuleLabel(rule) {
-      return RULE_LABELS[rule || this.rule] || '🎯 ミラー50球';
+      return RULE_LABELS[rule || this.rule] || '🎯 ミラー100球';
     }
 
     // ==================== GAS POST 共通 ====================
@@ -318,7 +322,7 @@
         name: this.playerName,
         score: Math.max(0, Math.floor(Number(live.score) || 0)),
         danger: Math.max(0, Math.min(1, Number(live.danger) || 0)),
-        dropsLeft: live.dropsLeft !== undefined ? live.dropsLeft : 50,
+        dropsLeft: live.dropsLeft !== undefined ? live.dropsLeft : 100,
         finished: this.localFinished,
         alive: this.localAlive,
         targetCleared: this.localTargetCleared,
@@ -460,7 +464,7 @@
       this.matchId = room.matchId;
       this.seed = Number(room.seed) || 12345;
       this.startAt = Number(room.startAt) || Date.now();
-      this.rule = room.rule || 'mirror50';
+      this.rule = room.rule || 'mirror100';
       this.finalResults = null;
       this._resetLocalMatchFlags();
 

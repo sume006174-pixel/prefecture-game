@@ -22,7 +22,8 @@ const MATCH_SHEET_NAME = '対戦履歴';
 const VS_CACHE_KEY = 'prefecture_vs_room';
 const VS_CACHE_TTL_SEC = 3600;
 const VS_MAX_PLAYERS = 4;
-const VS_VALID_RULES = { mirror50: true, timelimit: true, attack: true };
+const VS_VALID_RULES = { mirror100: true, timelimit: true, attack: true };
+const VS_RULE_NAMES = { mirror100: 'ミラー100球', timelimit: 'タイムリミット', attack: 'アタック' };
 
 /**
  * GETリクエスト
@@ -113,7 +114,7 @@ function makeVsPlayer_(id, name, isHost) {
     isHost: !!isHost,
     score: 0,
     danger: 0,
-    dropsLeft: 50,
+    dropsLeft: 100,
     alive: true,
     finished: false,
     targetCleared: false,
@@ -128,7 +129,7 @@ function handleVsCreate_(body) {
   const playerId = sanitizeText_(body.playerId, 64);
   if (!playerId) return jsonResponse_({ ok: false, error: 'Missing playerId' });
 
-  const rule = VS_VALID_RULES[body.rule] ? String(body.rule) : 'mirror50';
+  const rule = VS_VALID_RULES[body.rule] ? String(body.rule) : 'mirror100';
   const room = {
     roomId: 'room_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
     hostId: playerId,
@@ -223,7 +224,7 @@ function handleVsStart_(body) {
     const p = room.players[i];
     p.score = 0;
     p.danger = 0;
-    p.dropsLeft = 50;
+    p.dropsLeft = 100;
     p.alive = true;
     p.finished = false;
     p.targetCleared = false;
@@ -259,10 +260,10 @@ function handleVsSync_(body) {
       }
       me.danger = Math.max(0, Math.min(1, Number(body.danger) || 0));
       if (body.dropsLeft !== undefined && body.dropsLeft !== null) {
-        me.dropsLeft = Math.max(0, Math.min(50, Math.floor(Number(body.dropsLeft))));
+        me.dropsLeft = Math.max(0, Math.min(100, Math.floor(Number(body.dropsLeft))));
       }
 
-      // 目標達成（ミラー50球で岩手県作成！）
+      // 目標達成（ミラー100球で岩手県作成！）
       if (body.targetCleared && !me.targetCleared) {
         me.targetCleared = true;
         me.targetClearedAt = now;
@@ -323,8 +324,8 @@ function handleVsSync_(body) {
 function evaluateVsFinish_(room, now) {
   if (room.status !== 'playing') return;
 
-  // 1. ミラー50球：誰か1人が岩手県を作った瞬間に即決着！
-  if (room.rule === 'mirror50') {
+  // 1. ミラー100球：誰か1人が岩手県を作った瞬間に即決着！
+  if (room.rule === 'mirror100') {
     let anyCleared = false;
     for (let i = 0; i < room.players.length; i++) {
       if (room.players[i].targetCleared) {
@@ -381,7 +382,7 @@ function finalizeVsRoom_(room, now) {
   room.finishedAt = now;
 
   const sorted = room.players.slice().sort(function (a, b) {
-    if (room.rule === 'mirror50') {
+    if (room.rule === 'mirror100') {
       if (!!a.targetCleared !== !!b.targetCleared) return a.targetCleared ? -1 : 1;
       if (a.targetCleared && b.targetCleared && a.targetClearedAt !== b.targetClearedAt) {
         return a.targetClearedAt - b.targetClearedAt;
@@ -407,13 +408,13 @@ function finalizeVsRoom_(room, now) {
     };
   });
 
-  // 決着した瞬間にサーバー側で「対戦履歴」シートへ1回だけ自動保存
+  // 決着した瞬間にサーバー側で「対戦履歴」シートへ1回だけ自動保存（ルール名は「ミラー100球」等で記録）
   if (!room.savedToSheet && room.matchId) {
     room.savedToSheet = true;
     try {
       saveMatchToSheet_({
         matchId: room.matchId,
-        rule: room.rule,
+        rule: VS_RULE_NAMES[room.rule] || room.rule,
         finishedAt: now,
         date: Utilities.formatDate(new Date(now), 'Asia/Tokyo', 'yyyy/MM/dd HH:mm'),
         players: room.results.map(function (r) {
@@ -661,7 +662,8 @@ function saveMatchToSheet_(record) {
     return a.rank - b.rank;
   });
 
-  const rule = sanitizeText_(record.rule, 24) || 'mirror50';
+  const rawRule = sanitizeText_(record.rule, 24) || 'ミラー100球';
+  const rule = VS_RULE_NAMES[rawRule] || rawRule;
   const now = new Date();
   const finishedAt = Number(record.finishedAt) || now.getTime();
   const dateStr = normalizeDateStr_(record.date, new Date(finishedAt));
@@ -745,7 +747,7 @@ function getRecentMatches_(sheet, limit) {
 
     matches.push({
       matchId: matchId,
-      rule: String(r[1] || 'mirror50'),
+      rule: String(r[1] || 'ミラー100球'),
       date: String(r[2] || ''),
       finishedAt: Number(r[3]) || 0,
       players: players

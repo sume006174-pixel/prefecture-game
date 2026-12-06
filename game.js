@@ -49,7 +49,7 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
   const OVERFLOW_GRACE_MS = 1450;
   const OVERFLOW_LIMIT_MS = 2200;
   const TIME_LIMIT_TOTAL_SEC = 180; // 3分間（180秒）
-  const MIRROR_MAX_DROPS = 50; // ミラー50球
+  const MIRROR_MAX_DROPS = 100; // ミラー100球
   const MIRROR_TARGET_INDEX = 9; // 10段階目：岩手県
   const ATTACK_STOCK_MAX = 2;
   const INCOMING_ATTACK_DELAY_MS = 900;
@@ -158,7 +158,7 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
 
   // ==================== ゲーム状態 ====================
   let gameMode = 'solo'; // 'solo' | 'multi'
-  let multiRule = 'mirror50';
+  let multiRule = 'mirror100';
   let isPlaying = false;
   let isPaused = false;
   let score = 0;
@@ -584,8 +584,8 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
   function handlePostEvolutionHooks(evolvedPrefIndex) {
     if (gameMode !== 'multi' || !multi || multi.phase !== 'playing') return;
 
-    // 1. ミラー50球：10段階目の「岩手県」を作った瞬間に即勝利！
-    if (multiRule === 'mirror50' && evolvedPrefIndex === MIRROR_TARGET_INDEX) {
+    // 1. ミラー100球：10段階目の「岩手県」を作った瞬間に即勝利！
+    if (multiRule === 'mirror100' && evolvedPrefIndex === MIRROR_TARGET_INDEX) {
       if (mirrorFinishTimer) { clearTimeout(mirrorFinishTimer); mirrorFinishTimer = null; }
       showToast('🎉 岩手県を一番乗りで作成！即勝利確定！', 2600);
       endGame('iwate_clear');
@@ -649,7 +649,7 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
 
   function performDrop(forced) {
     if (!isPlaying || isPaused || !canDrop) return;
-    if (gameMode === 'multi' && multiRule === 'mirror50' && dropsLeft <= 0) return;
+    if (gameMode === 'multi' && multiRule === 'mirror100' && dropsLeft <= 0) return;
 
     const prefIdx = currentPrefIndex;
     const x = clampDropX(dropX, prefIdx);
@@ -660,16 +660,16 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
     canDrop = false;
     rainbowProgress = 0;
 
-    if (gameMode === 'multi' && multiRule === 'mirror50') {
+    if (gameMode === 'multi' && multiRule === 'mirror100') {
       dropsLeft = Math.max(0, dropsLeft - 1);
       el.multiMirrorPill.textContent = '残り ' + dropsLeft + '/' + MIRROR_MAX_DROPS + ' 球';
       if (dropsLeft <= 0) {
-        showToast('🎯 50球完了！連鎖の確定を待っています…', 2400);
+        showToast('🎯 100球完了！連鎖の確定を待っています…', 2400);
         if (mirrorFinishTimer) clearTimeout(mirrorFinishTimer);
         mirrorFinishTimer = setTimeout(() => {
           mirrorFinishTimer = null;
-          if (isPlaying && gameMode === 'multi' && multiRule === 'mirror50') {
-            endGame('50drops');
+          if (isPlaying && gameMode === 'multi' && multiRule === 'mirror100') {
+            endGame('100drops');
           }
         }, 2500);
         return;
@@ -687,7 +687,7 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
     const cooldownMs = gameMode === 'multi' ? DROP_COOLDOWN_MULTI_MS : DROP_COOLDOWN_SOLO_MS;
     if (dropCooldownTimer) clearTimeout(dropCooldownTimer);
     dropCooldownTimer = setTimeout(() => {
-      if (!(gameMode === 'multi' && multiRule === 'mirror50' && dropsLeft <= 0)) {
+      if (!(gameMode === 'multi' && multiRule === 'mirror100' && dropsLeft <= 0)) {
         canDrop = true;
       }
     }, cooldownMs);
@@ -1081,7 +1081,7 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
     hideAllModals();
 
     gameMode = 'solo';
-    multiRule = 'mirror50';
+    multiRule = 'mirror100';
     el.multiBar.classList.add('hidden');
 
     beginCommonGame();
@@ -1092,12 +1092,12 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
     hideAllModals();
 
     gameMode = 'multi';
-    multiRule = matchInfo.rule || 'mirror50';
+    multiRule = matchInfo.rule || 'mirror100';
 
     el.multiBar.classList.remove('hidden');
-    el.multiRulePill.textContent = RULE_LABELS[multiRule] || '🎯 ミラー50球';
+    el.multiRulePill.textContent = RULE_LABELS[multiRule] || '🎯 ミラー100球';
 
-    const isMirror = multiRule === 'mirror50';
+    const isMirror = multiRule === 'mirror100';
     const isTimeLimit = multiRule === 'timelimit';
     const isAttack = multiRule === 'attack';
 
@@ -1150,7 +1150,7 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
     el.dangerBanner.classList.add('hidden');
     el.attackToast.classList.add('hidden');
 
-    if (gameMode === 'multi' && multiRule === 'mirror50' && mirrorQueue.length >= 2) {
+    if (gameMode === 'multi' && multiRule === 'mirror100' && mirrorQueue.length >= 2) {
       currentPrefIndex = mirrorQueue[0];
       nextPrefIndex = mirrorQueue[1];
       mirrorCursor = 2;
@@ -1219,8 +1219,8 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
       ? '🎉 岩手県を一番乗りで達成！'
       : reason === 'survivor'
         ? '🎉 最後まで生き残りました！'
-        : reason === '50drops'
-          ? '🎯 50球ドロップ完了！スコア：'
+        : reason === '100drops'
+          ? '🎯 100球ドロップ完了！スコア：'
           : 'あなたの最終スコア：';
     el.waitingMyScore.textContent = prefix + ' ' + score + '点';
     el.multiWaitingModal.classList.remove('hidden');
@@ -1370,7 +1370,7 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
     const record = {
       type: 'match',
       matchId: resultObj.matchId,
-      rule: resultObj.rule || 'mirror50',
+      rule: resultObj.rule === 'mirror100' ? 'ミラー100球' : (resultObj.rule || 'ミラー100球'),
       date: formatDateYMDHM(new Date(resultObj.finishedAt || Date.now())),
       finishedAt: resultObj.finishedAt || Date.now(),
       players: (resultObj.results || []).map((r) => ({
@@ -1506,7 +1506,7 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
     }
 
     const html = matches.slice(0, MAX_MATCHES).map((m) => {
-      const ruleText = RULE_LABELS[m.rule] || m.rule || '🎯 ミラー50球';
+      const ruleText = RULE_LABELS[m.rule] || m.rule || '🎯 ミラー100球';
       const players = Array.isArray(m.players) ? m.players : [];
       const lines = players.map((p) => {
         const isFirst = Number(p.rank) === 1;
@@ -1553,7 +1553,7 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
       const isMe = p.id === myId;
       const isDanger = !p.finished && Number(p.danger || 0) > 0.25;
       const statusMark = p.targetCleared ? '👑' : (p.finished ? '🏁' : (isDanger ? '⚠️' : ''));
-      const subText = multiRule === 'mirror50' && !p.finished && p.dropsLeft !== undefined
+      const subText = multiRule === 'mirror100' && !p.finished && p.dropsLeft !== undefined
         ? p.score + ' (' + p.dropsLeft + ')'
         : String(Number(p.score || 0));
       return (
@@ -1682,7 +1682,7 @@ const RANKING_API_URL = "https://script.google.com/macros/s/AKfycbyRp-GN7J7flhR_
           // サーバー側で「対戦履歴」へ自動保存済み。端末ローカルキャッシュへも即時反映
           const localRec = {
             matchId: resultObj.matchId,
-            rule: resultObj.rule || 'mirror50',
+            rule: resultObj.rule === 'mirror100' ? 'ミラー100球' : (resultObj.rule || 'ミラー100球'),
             date: formatDateYMDHM(new Date(resultObj.finishedAt || Date.now())),
             finishedAt: resultObj.finishedAt || Date.now(),
             players: (resultObj.results || []).map((r) => ({ rank: r.rank, name: r.name, score: r.score }))

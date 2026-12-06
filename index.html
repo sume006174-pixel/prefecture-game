@@ -8,10 +8,10 @@
   <meta name="apple-mobile-web-app-title" content="都道府県ゲーム">
   <meta name="theme-color" content="#f6efe0">
   <title>都道府県ゲーム</title>
-  <link rel="manifest" href="manifest.json?v=10">
+  <link rel="manifest" href="manifest.json?v=11">
   <link rel="icon" type="image/svg+xml" href="icon.svg">
   <link rel="apple-touch-icon" href="icon.svg">
-  <link rel="stylesheet" href="style.css?v=10">
+  <link rel="stylesheet" href="style.css?v=11">
 </head>
 <body>
   <div id="app">
@@ -21,7 +21,7 @@
         <div class="title-top-row">
           <div class="title-best-group">
             <div class="title-best-pill">BEST <span id="title-best-score">0</span></div>
-            <span class="version-badge" title="バージョン">v10</span>
+            <span class="version-badge" title="バージョン">v11</span>
           </div>
           <div class="title-audio-btns">
             <button type="button" id="title-btn-se" class="icon-btn audio-btn" aria-label="効果音切替" title="効果音">
@@ -121,8 +121,8 @@
       <!-- マルチ対戦用ステータスバー（対戦時のみ表示） -->
       <div id="multi-bar" class="hidden">
         <div class="multi-bar-top">
-          <div id="multi-rule-pill" class="multi-pill">🎯 ミラー50球</div>
-          <div id="multi-mirror-pill" class="multi-pill hidden">残り 50/50 球</div>
+          <div id="multi-rule-pill" class="multi-pill">🎯 ミラー100球</div>
+          <div id="multi-mirror-pill" class="multi-pill hidden">残り 100/100 球</div>
           <div id="multi-target-pill" class="multi-pill multi-pill-target hidden">目標：岩手県</div>
           <div id="multi-timer-pill" class="multi-pill hidden">⏱️ 03:00</div>
           <div id="multi-attack-pill" class="multi-pill hidden">⚡ 0/5</div>
@@ -239,9 +239,9 @@
         <div class="lobby-section">
           <div class="lobby-section-title">対戦ルール</div>
           <div id="rule-selector" class="rule-grid">
-            <button type="button" class="rule-card active" data-rule="mirror50">
-              <span class="rule-name">🎯 ミラー50球</span>
-              <span class="rule-desc">同順50球・岩手一番乗り</span>
+            <button type="button" class="rule-card active" data-rule="mirror100">
+              <span class="rule-name">🎯 ミラー100球</span>
+              <span class="rule-desc">同順100球・岩手一番乗り</span>
             </button>
             <button type="button" class="rule-card" data-rule="timelimit">
               <span class="rule-name">⏱️ タイムリミット</span>
@@ -343,11 +343,11 @@
     </div>
   </div>
 
-  <script src="lib/matter.min.js?v=10"></script>
-  <script src="prefecture_shapes.js?v=10"></script>
-  <script src="prefectures.js?v=10"></script>
-  <script src="audio.js?v=10"></script>
-  <script src="multi.js?v=10"></script>
-  <script src="game.js?v=10"></script>
+  <script src="lib/matter.min.js?v=11"></script>
+  <script src="prefecture_shapes.js?v=11"></script>
+  <script src="prefectures.js?v=11"></script>
+  <script src="audio.js?v=11"></script>
+  <script src="multi.js?v=11"></script>
+  <script src="game.js?v=11"></script>
 </body>
 </html>
